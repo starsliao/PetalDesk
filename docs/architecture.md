@@ -32,7 +32,7 @@ PetalDesk 面向读取频繁、写入较少的桌面使用场景，不为第三�
 
 便签、甘特图、计时器、提醒和系统通知在 Windows 与 macOS 共享同一业务层。普通截图也同时支持两个平台：Windows 使用现有 Win32 捕获链路，macOS 使用系统屏幕捕获并依赖“屏幕录制”权限；编辑、复制、保存和贴图沿用共享流程。
 
-Windows 继续保留长截图、自动滚动、浏览器扩展和 Native Messaging Host，并在 `0.6.0` 增加密码管理器。截图控制仍使用原有文件桥接；用户名、密码和登录候选只经过带当前用户 ACL、随机进程令牌和短时会话绑定的 Windows named pipe，不进入文件队列。密码填充、登录保存提示和关联 TOTP 由 Firefox、Chrome 与 Edge 共享同一套扩展协议，页面确认后只填写字段、不自动提交。macOS 当前版本不打包或注册 Native Messaging Host，也不提供密码管理器、长截图和浏览器联动。
+Windows 继续保留长截图、自动滚动、浏览器扩展和 Native Messaging Host，并在 `0.6.0` 增加密码管理器。`0.8.x` 起 Passkey（通行密钥）复用同一套浏览器扩展与 Native Messaging 通道：扩展在页面主世界接管 WebAuthn，把序列化后的创建/断言请求经 secret pipe 交给桌面端；桌面端校验 rpId 必须是页面 origin 的可注册后缀，再用密码保险库中的 P-256 私钥生成 attestation 或签名。Passkey 私钥与其他密码一起由 XChaCha20-Poly1305 加密保存，扩展不持久化私钥或断言结果。Windows 11 24H2+ 的原生 Passkey Provider 作为第二阶段，设计见 `docs/passkeys.md`。截图控制仍使用原有文件桥接；用户名、密码和登录候选只经过带当前用户 ACL、随机进程令牌和短时会话绑定的 Windows named pipe，不进入文件队列。密码填充、登录保存提示和关联 TOTP 由 Firefox、Chrome 与 Edge 共享同一套扩展协议，页面确认后只填写字段、不自动提交。macOS 当前版本不打包或注册 Native Messaging Host，也不提供密码管理器、长截图和浏览器联动。
 
 网络体检同样是 Windows 独有的小工具。采集走 `GetExtendedTcpTable`，而不是 netstat 子进程或 `Get-NetTCPConnection`：后两者在两万条连接的量级上分别需要数百毫秒到数秒，且 `Get-NetTCPConnection` 会直接超时返回空表 —— 恰恰是连接数异常、最需要体检的时候不可用。动态端口范围没有公开的 Win32 查询接口，只能调用一次 `netsh` 并按整数提取，失败时回退到系统默认范围。采集与聚合都在 `run_background` 的工作线程上完成，聚合后只把百余行的报表送过 IPC，不把原始连接表交给前端。聚合逻辑是与平台无关的纯函数，因此可以脱离 Windows API 单测；工具只读取连接元数据，不读取任何流量内容，也不写入诊断日志。
 

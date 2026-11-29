@@ -6,6 +6,7 @@ export * from "./geometry";
 export * from "./history";
 export * from "./image";
 export * from "./long-capture";
+export * from "./pinned-window";
 export * from "./render";
 export * from "./types";
 export * from "./window-geometry";

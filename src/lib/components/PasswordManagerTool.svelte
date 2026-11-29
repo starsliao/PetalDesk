@@ -39,6 +39,7 @@
     type PasswordGeneratorOptions,
     type PasswordMfaCandidate,
     type PasswordMfaLink,
+    type PasskeySummary,
     type PasswordRecoveryState,
     type PasswordRevealResult,
     type PasswordStatus,
@@ -57,6 +58,7 @@
   let { api = passwordApi }: Props = $props();
 
   let entries = $state<PasswordEntrySummary[]>([]);
+  let passkeys = $state<PasskeySummary[]>([]);
   let status = $state<PasswordStatus | null>(null);
   let browser = $state<PasswordBrowserStatus | null>(null);
   let selectedBrowser = $state<PasswordBrowser>("chrome");
@@ -70,6 +72,8 @@
   let editorReturnFocus: HTMLElement | null = null;
   let pendingDelete = $state<PasswordEntrySummary | null>(null);
   let deleting = $state(false);
+  let pendingPasskeyDelete = $state<PasskeySummary | null>(null);
+  let passkeyDeleting = $state(false);
   let revealed = $state<Record<string, PasswordRevealResult>>({});
   let revealBusy = $state<Record<string, true>>({});
   let revealHeld = $state<Record<string, true>>({});
@@ -656,6 +660,28 @@
     }
   }
 
+  async function deletePasskey(): Promise<void> {
+    if (!pendingPasskeyDelete || passkeyDeleting) return;
+    passkeyDeleting = true;
+    try {
+      await api.deletePasskey(pendingPasskeyDelete.id);
+      showToast(`已删除“${pendingPasskeyDelete.rpId}”的通行密钥`);
+      pendingPasskeyDelete = null;
+      await refresh();
+    } catch (reason) {
+      error = reasonMessage(reason, "删除通行密钥失败。");
+    } finally {
+      passkeyDeleting = false;
+    }
+  }
+
+  function formatDate(value: string): string {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime())
+      ? value
+      : parsed.toLocaleDateString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" });
+  }
+
   async function generateDraftPassword(): Promise<void> {
     if (generatorBusy) return;
     generatorBusy = true;
@@ -839,10 +865,16 @@
       else await refreshBrowserStatus();
       if (!nextStatus.available || nextStatus.locked || nextStatus.recoveryState !== "ready") {
         entries = [];
+        passkeys = [];
         mfaCandidates = [];
         clearAllReveals();
       } else {
-        entries = await api.list();
+        const [nextEntries, nextPasskeys] = await Promise.all([
+          api.list(),
+          api.listPasskeys().catch(() => []),
+        ]);
+        entries = nextEntries;
+        passkeys = nextPasskeys;
         await loadMfaCandidates(false);
         const validIds = new Set(entries.map((entry) => entry.id));
         revealed = Object.fromEntries(Object.entries(revealed).filter(([id]) => validIds.has(id)));
@@ -1172,6 +1204,7 @@
 
     <div class="password-meta">
       <span>{filteredEntries.length} 个账户</span>
+      {#if passkeys.length > 0}<span>{passkeys.length} 个通行密钥</span>{/if}
     </div>
 
     {#if browser}
@@ -1237,6 +1270,28 @@
               <button type="button" class="icon-button" data-tooltip={!canFill ? `连接 ${browserName()} 后录制模板` : fillPermission !== "granted" ? `${browserName()} 密码通道就绪后可录制` : "录制站点模板"} aria-label={`录制 ${entry.siteName} 模板`} disabled={!canFill || fillPermission !== "granted" || Boolean(templateRecording) || Boolean(templateBusy[entry.id])} onclick={() => void startTemplateRecording(entry)}><ScanSearch size={15} aria-hidden="true" /></button>
               <button type="button" class="icon-button" data-tooltip="编辑" aria-label={`编辑 ${entry.siteName}`} onclick={() => editEntry(entry)}><Pencil size={15} aria-hidden="true" /></button>
               <button type="button" class="icon-button danger-icon" data-tooltip="删除" aria-label={`删除 ${entry.siteName}`} onclick={() => (pendingDelete = entry)}><Trash2 size={15} aria-hidden="true" /></button>
+            </div>
+          </article>
+        {/each}
+      </section>
+    {/if}
+
+    {#if passkeys.length > 0}
+      <section class="passkey-list" aria-label="通行密钥列表">
+        <div class="passkey-heading">
+          <div><h2>通行密钥</h2><p>在浏览器中创建的 Passkey 会显示在这里。</p></div>
+          <span>{passkeys.length} 个</span>
+        </div>
+        {#each passkeys as passkey (passkey.id)}
+          <article class="passkey-row" data-testid={`passkey-${passkey.id}`}>
+            <div class="entry-site-mark" aria-hidden="true"><KeyRound size={16} /></div>
+            <div class="entry-main">
+              <div class="entry-heading"><strong>{passkey.rpId}</strong><span class="mfa-badge">Passkey</span></div>
+              <span class="entry-origin">{passkey.userName || "未命名账户"}</span>
+              <span class="entry-notes">{passkey.displayName || "同步通行密钥"} · {passkey.lastUsedAt ? `最近使用 ${formatDate(passkey.lastUsedAt)}` : `创建于 ${formatDate(passkey.createdAt)}`}</span>
+            </div>
+            <div class="entry-actions">
+              <button type="button" class="icon-button danger-icon" data-tooltip="删除通行密钥" aria-label={`删除 ${passkey.rpId} 通行密钥`} onclick={() => (pendingPasskeyDelete = passkey)}><Trash2 size={15} aria-hidden="true" /></button>
             </div>
           </article>
         {/each}
@@ -1378,6 +1433,16 @@
   oncancel={() => { if (!deleting) pendingDelete = null; }}
 />
 
+<ConfirmDialog
+  open={pendingPasskeyDelete !== null}
+  title="删除通行密钥？"
+  detail={pendingPasskeyDelete ? `将删除“${pendingPasskeyDelete.rpId} / ${pendingPasskeyDelete.userName}”的通行密钥。之后需要在该网站重新创建。` : ""}
+  confirmLabel="删除"
+  busy={passkeyDeleting}
+  onconfirm={() => void deletePasskey()}
+  oncancel={() => { if (!passkeyDeleting) pendingPasskeyDelete = null; }}
+/>
+
 {#if toast}<div class="toast" role="status">{toast}</div>{/if}
 
 <style>
@@ -1453,6 +1518,13 @@
   .entry-secret.revealed { color: var(--app-fg); }
   .password-reveal-button { width: 24px; height: 24px; min-width: 24px; flex: 0 0 24px; touch-action: none; }
   .entry-actions { justify-content: flex-end; gap: 1px; }
+  .passkey-list { display: flex; min-height: 0; max-height: 32vh; padding: 0 16px 18px; flex: 0 1 auto; flex-direction: column; gap: 7px; overflow: auto; }
+  .passkey-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 2px 4px; }
+  .passkey-heading h2 { font-size: 13px; font-weight: 650; }
+  .passkey-heading p { color: var(--app-muted); font-size: 11px; }
+  .passkey-heading > span { color: var(--app-muted); font-size: 11px; }
+  .passkey-row { display: grid; min-width: 0; padding: 9px 10px; grid-template-columns: 34px minmax(150px, 1fr) auto; align-items: center; gap: 10px; background: var(--app-surface); border: 1px solid var(--app-border); border-radius: 6px; }
+  .passkey-row:hover { border-color: var(--app-border-strong); }
   .danger-icon:hover { color: var(--app-danger); }
   .close-button:hover { color: #ffffff; background: #c42b1c; }
   .empty-state, .locked-state, .loading-state { display: flex; min-height: 0; flex: 1; padding: 42px 22px; align-items: center; justify-content: center; flex-direction: column; gap: 9px; color: var(--app-muted); text-align: center; }

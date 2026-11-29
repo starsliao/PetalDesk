@@ -68,6 +68,9 @@ zeroize = { version = "1.8", features = ["derive"] }
 png = "0.17"
 qrcode = { version = "0.14.1", default-features = false, features = ["image"] }
 rfd = { version = "=0.16.0", default-features = false, features = ["common-controls-v6"] }
+p256 = { version = "0.13", features = ["ecdsa"] }
+ciborium = "0.2"
+rand = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-updater = "2"

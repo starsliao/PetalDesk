@@ -52,10 +52,12 @@ export function annotationsForLongCaptureSource(
     const padding = annotation.kind === "effect" && annotation.effect === "blur"
       ? annotation.intensity * 2
       : annotation.kind === "line"
-        ? Math.max(annotation.stroke.width / 2, annotation.stroke.width * 3.2)
-        : annotation.kind === "shape"
-          ? annotation.stroke.width / 2
-          : 0;
+        ? Math.max(annotation.stroke.width / 2, annotation.stroke.width * 5)
+        : annotation.kind === "number"
+          ? annotation.radius
+          : annotation.kind === "shape"
+            ? annotation.stroke.width / 2
+            : 0;
     return bounds.y - padding < sourceBottom && bounds.y + bounds.height + padding > sourceY;
   }).map((annotation) => translateAnnotation(annotation, { x: 0, y: -sourceY }));
 }

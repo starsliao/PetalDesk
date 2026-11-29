@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { Copy, LoaderCircle, Save, X } from "@lucide/svelte";
-  import { pinnedScreenshotApi, pngBlob, type PinnedScreenshotApi } from "$lib/screenshot";
+  import { pinnedScreenshotApi, pinnedWindowHeight, pngBlob, type PinnedScreenshotApi } from "$lib/screenshot";
   import { formatShortcut } from "$lib/shortcuts";
 
   interface Props {
@@ -24,7 +24,7 @@
   let error = $state("");
   let contextMenu = $state<ContextMenuState | null>(null);
   let toast = $state("");
-  let aspectRatio = 1;
+  let aspectRatio = 0;
   let correctingSize = false;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let resizeCleanup: (() => void) | undefined;
@@ -121,6 +121,28 @@
   function handleImageLoad(event: Event): void {
     const image = event.currentTarget as HTMLImageElement;
     aspectRatio = image.naturalWidth / Math.max(1, image.naturalHeight);
+    // A resize event can arrive before the image is decoded; re-apply the
+    // aspect ratio once the real dimensions are known so the pin never stays
+    // squashed or stretched.
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    void (async () => {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const size = await getCurrentWindow().innerSize();
+      await keepAspectRatio(size.width, size.height);
+    })().catch(() => undefined);
+  }
+
+  async function keepAspectRatio(width: number, height: number): Promise<void> {
+    const expectedHeight = pinnedWindowHeight(width, aspectRatio);
+    if (expectedHeight === null || Math.abs(height - expectedHeight) <= 2) return;
+    correctingSize = true;
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const { PhysicalSize } = await import("@tauri-apps/api/dpi");
+      await getCurrentWindow().setSize(new PhysicalSize(width, expectedHeight));
+    } finally {
+      correctingSize = false;
+    }
   }
 
   onMount(() => {
@@ -148,17 +170,9 @@
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       void (async () => {
         const { getCurrentWindow } = await import("@tauri-apps/api/window");
-        const { PhysicalSize } = await import("@tauri-apps/api/dpi");
         const cleanup = await getCurrentWindow().onResized(async ({ payload }) => {
-          if (disposed || correctingSize || aspectRatio <= 0) return;
-          const expectedHeight = Math.max(72, Math.round(payload.width / aspectRatio));
-          if (Math.abs(payload.height - expectedHeight) <= 2) return;
-          correctingSize = true;
-          try {
-            await getCurrentWindow().setSize(new PhysicalSize(payload.width, expectedHeight));
-          } finally {
-            correctingSize = false;
-          }
+          if (disposed || correctingSize) return;
+          await keepAspectRatio(payload.width, payload.height);
         });
         if (disposed) cleanup(); else resizeCleanup = cleanup;
       })();

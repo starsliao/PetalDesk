@@ -8,9 +8,16 @@ import {
   placeToolbar,
   resizeRect,
   scaleAnnotation,
+  solidArrowHead,
   translateAnnotation,
 } from "./geometry";
-import type { ShapeAnnotation } from "./types";
+import {
+  DEFAULT_TOOL_SETTINGS,
+  nextAnnotationNumber,
+  type LineAnnotation,
+  type NumberAnnotation,
+  type ShapeAnnotation,
+} from "./types";
 
 const bounds = { x: 0, y: 0, width: 800, height: 600 };
 
@@ -64,5 +71,74 @@ describe("screenshot geometry", () => {
     expect(annotationBounds(moved)).toEqual({ x: 120, y: 110, width: 200, height: 100 });
     const scaled = scaleAnnotation(original, original.rect, { x: 100, y: 120, width: 400, height: 50 });
     expect(annotationBounds(scaled)).toEqual({ x: 100, y: 120, width: 400, height: 50 });
+  });
+
+  it("auto-numbers labels from the highest value already on the canvas", () => {
+    const number = (value: number): NumberAnnotation => ({
+      id: `number-${value}`,
+      kind: "number",
+      center: { x: 100, y: 100 },
+      radius: 16,
+      value,
+      color: "#ff3b30",
+    });
+    expect(nextAnnotationNumber([])).toBe(1);
+    expect(nextAnnotationNumber([number(1), number(2)])).toBe(3);
+    expect(nextAnnotationNumber([number(1), number(4), number(2)])).toBe(5);
+    expect(nextAnnotationNumber([{ ...number(2), kind: "shape", shape: "rectangle", rect: { x: 0, y: 0, width: 10, height: 10 }, stroke: { color: "#f00", width: 2, lineStyle: "solid" }, fill: null }])).toBe(1);
+  });
+
+  it("bounds, hit-tests, and moves number badges", () => {
+    const badge: NumberAnnotation = {
+      id: "number-1",
+      kind: "number",
+      center: { x: 100, y: 120 },
+      radius: 16,
+      value: 1,
+      color: "#ff3b30",
+    };
+    expect(annotationBounds(badge)).toEqual({ x: 84, y: 104, width: 32, height: 32 });
+    expect(hitTestAnnotation(badge, { x: 112, y: 128 })).toBe(true);
+    expect(hitTestAnnotation(badge, { x: 140, y: 150 })).toBe(false);
+    expect(translateAnnotation(badge, { x: 10, y: -20 })).toMatchObject({ center: { x: 110, y: 100 } });
+    expect(scaleAnnotation(badge, annotationBounds(badge), { x: 0, y: 0, width: 320, height: 320 })).toMatchObject({
+      center: { x: 160, y: 160 },
+      radius: 16,
+    });
+  });
+
+  it("uses the solid arrow as the default line style", () => {
+    expect(DEFAULT_TOOL_SETTINGS.line).toBe("solid-arrow");
+  });
+
+  it("builds a pointed solid arrowhead that stays on the line", () => {
+    const from = { x: 100, y: 100 };
+    const to = { x: 300, y: 100 };
+    const head = solidArrowHead(from, to, 4);
+    expect(head.tip).toEqual(to);
+    expect(head.length).toBe(20);
+    expect(head.left.x).toBe(280);
+    expect(head.right.x).toBe(280);
+    expect(head.left.y).toBeCloseTo(104.8, 10);
+    expect(head.right.y).toBeCloseTo(95.2, 10);
+  });
+
+  it("shrinks the solid arrowhead so it never swallows a short line", () => {
+    expect(solidArrowHead({ x: 0, y: 0 }, { x: 10, y: 0 }, 8).length).toBe(6);
+    expect(solidArrowHead({ x: 0, y: 0 }, { x: 0, y: 0 }, 8).length).toBe(1);
+  });
+
+  it("hit-tests inside the solid arrowhead but outside the shaft", () => {
+    const arrow: LineAnnotation = {
+      id: "line-1",
+      kind: "line",
+      line: "solid-arrow",
+      from: { x: 100, y: 100 },
+      to: { x: 500, y: 100 },
+      stroke: { color: "#f00", width: 20, lineStyle: "solid" },
+    };
+    expect(hitTestAnnotation(arrow, { x: 410, y: 115 })).toBe(true);
+    expect(hitTestAnnotation(arrow, { x: 410, y: 130 })).toBe(false);
+    expect(hitTestAnnotation({ ...arrow, line: "arrow" }, { x: 410, y: 115 })).toBe(false);
   });
 });

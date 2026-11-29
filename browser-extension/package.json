@@ -2,7 +2,7 @@
   "name": "@petaldesk/browser-extension",
   "version": "0.8.9",
   "private": true,
-  "description": "飞花 - PetalDesk long-capture browser extension for Chrome, Edge, and Firefox",
+  "description": "飞花 - PetalDesk browser enhancement for Chrome, Edge, and Firefox: long capture, password fill, TOTP, and passkeys",
   "scripts": {
     "build": "node scripts/build.mjs",
     "package:chromium": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\\package-chromium.ps1",

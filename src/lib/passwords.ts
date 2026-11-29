@@ -101,6 +101,18 @@ export interface PasswordEntrySummary {
   updatedAt: string;
 }
 
+export interface PasskeySummary {
+  id: string;
+  rpId: string;
+  userName: string;
+  displayName: string;
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt?: string | null;
+  backupEligible: boolean;
+  backupState: boolean;
+}
+
 export interface PasswordEntryInput {
   siteName: string;
   loginUrl: string;
@@ -180,10 +192,12 @@ export interface PasswordApi {
   getStatus(): Promise<PasswordStatus>;
   getBrowserStatus(browser?: PasswordBrowser): Promise<PasswordBrowserStatus>;
   list(): Promise<PasswordEntrySummary[]>;
+  listPasskeys(): Promise<PasskeySummary[]>;
   listMfaCandidates(): Promise<PasswordMfaCandidate[]>;
   create(request: PasswordEntryInput): Promise<PasswordEntrySummary>;
   update(request: PasswordEntryUpdateRequest): Promise<PasswordEntrySummary>;
   delete(id: string): Promise<void>;
+  deletePasskey(id: string): Promise<void>;
   reveal(id: string): Promise<PasswordRevealResult>;
   copyUsername(id: string): Promise<void>;
   copyPassword(id: string): Promise<void>;
@@ -338,6 +352,21 @@ function normalizedEntry(value: Partial<PasswordEntrySummary> & Record<string, u
     mfaLink,
     createdAt: String(value.createdAt ?? nowIso()),
     updatedAt: String(value.updatedAt ?? nowIso()),
+  };
+}
+
+function normalizedPasskey(value: Partial<PasskeySummary> & Record<string, unknown>): PasskeySummary {
+  const lastUsedAt = value.lastUsedAt ?? value.last_used_at;
+  return {
+    id: String(value.id ?? crypto.randomUUID()),
+    rpId: String(value.rpId ?? value.rp_id ?? ""),
+    userName: String(value.userName ?? value.user_name ?? ""),
+    displayName: String(value.displayName ?? value.display_name ?? ""),
+    createdAt: String(value.createdAt ?? value.created_at ?? nowIso()),
+    updatedAt: String(value.updatedAt ?? value.updated_at ?? nowIso()),
+    lastUsedAt: lastUsedAt == null ? null : String(lastUsedAt),
+    backupEligible: Boolean(value.backupEligible ?? value.backup_eligible ?? false),
+    backupState: Boolean(value.backupState ?? value.backup_state ?? false),
   };
 }
 
@@ -631,6 +660,10 @@ export function createBrowserPasswordApi(): PasswordApi {
       entries = entries.filter((entry) => entry.id !== id);
       delete secrets[id];
     },
+    async listPasskeys() {
+      return [];
+    },
+    async deletePasskey(_id) {},
     async reveal(id) {
       if (!entries.some((entry) => entry.id === id)) throw new Error("没有找到这个密码账户。");
       return { id, password: secrets[id] || "Demo-Password-2026!", expiresAt: Date.now() + 15_000 };
@@ -737,6 +770,15 @@ export const passwordApi: PasswordApi = {
   async delete(id) {
     if (!isDesktopRuntime()) return browserApi.delete(id);
     await command<void>("delete_password_entry", { entryId: id });
+  },
+  async listPasskeys() {
+    if (!isDesktopRuntime()) return browserApi.listPasskeys();
+    const passkeys = await command<Array<Partial<PasskeySummary> & Record<string, unknown>>>("list_passkeys");
+    return (passkeys ?? []).map(normalizedPasskey);
+  },
+  async deletePasskey(id) {
+    if (!isDesktopRuntime()) return browserApi.deletePasskey(id);
+    await command<void>("delete_passkey", { passkeyId: id });
   },
   async reveal(id) {
     if (!isDesktopRuntime()) return browserApi.reveal(id);

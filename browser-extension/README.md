@@ -2,8 +2,8 @@
 
 This directory contains the shared WebExtension implementation used by the
 飞花 - PetalDesk browser enhancement. The Firefox build combines the existing
-long-capture feature with the password-manager companion and linked local TOTP
-flow. The extension has no runtime npm dependencies. Release packaging downloads
+long-capture feature with the password-manager companion, linked local TOTP
+flow, and top-level passkey relay to the desktop vault. The extension has no runtime npm dependencies. Release packaging downloads
 the pinned `web-ext@10.5.0` tool via `npx` for AMO validation, archives, and
 optional signing.
 
@@ -219,8 +219,47 @@ clears page field references without ending the journey, while tab closure,
 disconnect, user cancellation, or successful filling ends it. The content
 script accepts one 6/7/8-digit field or 6/7/8 one-character segments, clears
 the code immediately after use, and never clicks, submits, or synthesizes
-Enter. Recovery, SMS/email, CAPTCHA, passkey, security-key, payment, postal,
-coupon, hidden, HTTP, and cross-origin iframe candidates are rejected.
+Enter. Recovery, SMS/email, CAPTCHA, security-key, payment, postal, coupon,
+hidden, HTTP, and cross-origin iframe candidates are rejected.
+
+## Passkey protocol
+
+The extension also handles WebAuthn passkeys for top-level pages when the
+desktop password vault is available. A MAIN-world script installed at
+`document_start` wraps `navigator.credentials.create`/`get`, serializes the
+WebAuthn options, and hands them to an isolated content script. The content
+script shows a PetalDesk confirmation (and an account picker when several
+passkeys match), then the background sends a `passkeyRequest` event over the
+same Native Messaging secret pipe:
+
+```json
+{
+  "type": "extension.event",
+  "event": "passkeyRequest",
+  "payload": {
+    "requestId": "request-id",
+    "kind": "create",
+    "origin": "https://example.com",
+    "tabId": 123,
+    "frameId": 0,
+    "documentId": "document-id",
+    "options": { "rp": { "id": "example.com" }, "challenge": "..." },
+    "passkeyId": "optional-account-id"
+  }
+}
+```
+
+The desktop validates that the relying-party ID is a registrable suffix of the
+page origin, generates or signs the credential with a P-256 key stored in the
+encrypted password vault, and replies with the `password.passkeyResult`
+command. For login, the content script first sends `probe: true` so the
+desktop can return the matching accounts without signing; the signature is
+produced only after the user picks an account. The extension never stores passkey private keys or assertion results.
+The hook falls back to the browser's native WebAuthn implementation for
+conditional/silent mediation, direct/enterprise attestation, cross-platform
+attachment, non-ES256 algorithms, subframes, disconnected state, or when no
+matching credential exists. See `docs/passkeys.md` for the full design and the
+Windows-native provider roadmap.
 
 ## Login-detection connection lifecycle
 

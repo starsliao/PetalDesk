@@ -3661,3 +3661,96 @@ test("an undeclared cross-origin iframe never learns an enabled capture state", 
   assert.equal(ready.captureEnabled, false);
   assert.equal(ready.topLevelOrigin, "https://victim.github.io");
 });
+
+
+test("passkey requests are forwarded to the desktop and resolved by passkeyResult", async () => {
+  const harness = loadBridge();
+  const sender = {
+    frameId: 0,
+    tab: { id: 42, url: "https://example.com" },
+    url: "https://example.com",
+  };
+  const pending = harness.sendContent({
+    type: "petaldesk.passkey.create",
+    requestId: "passkey-1",
+    kind: "create",
+    options: {
+      rp: { id: "example.com", name: "Example" },
+      user: { id: "dXNlcg", name: "alice@example.com", displayName: "Alice" },
+      challenge: "Y2hhbGxlbmdl",
+    },
+  }, sender);
+  await new Promise((resolve) => setImmediate(resolve));
+  const event = harness.events.find((item) => item.event === "passkeyRequest");
+  assert.ok(event);
+  assert.equal(event.payload.requestId, "passkey-1");
+  assert.equal(event.payload.kind, "create");
+  assert.equal(event.payload.origin, "https://example.com");
+  assert.equal(event.payload.tabId, 42);
+  assert.equal(event.payload.frameId, 0);
+  assert.equal(event.payload.options.rp.id, "example.com");
+
+  const routed = await harness.bridge.route({
+    command: "password.passkeyResult",
+    payload: { requestId: "passkey-1", ok: true, result: { id: "cred-1" } },
+  });
+  assert.equal(routed.ok, true);
+  const response = await pending;
+  assert.equal(response.ok, true);
+  assert.equal(response.result.id, "cred-1");
+});
+
+test("passkey result for an unknown request is rejected", async () => {
+  const harness = loadBridge();
+  await assert.rejects(
+    () => harness.bridge.route({
+      command: "password.passkeyResult",
+      payload: { requestId: "missing", ok: true, result: {} },
+    }),
+    /no longer pending/,
+  );
+});
+
+test("passkey open-manager content messages open the desktop password manager", async () => {
+  const harness = loadBridge();
+  const sender = {
+    frameId: 0,
+    tab: { id: 42, url: "https://example.com" },
+    url: "https://example.com",
+  };
+  const result = await harness.sendContent({ type: "petaldesk.passkey.open-manager" }, sender);
+  assert.equal(result.ok, true);
+  assert.ok(harness.events.some((event) => event.event === "openPasswordManager"));
+});
+
+
+test("passkey probe requests carry probe and can return no-credentials", async () => {
+  const harness = loadBridge();
+  const sender = {
+    frameId: 0,
+    tab: { id: 42, url: "https://example.com" },
+    url: "https://example.com",
+  };
+  const pending = harness.sendContent({
+    type: "petaldesk.passkey.get",
+    requestId: "passkey-probe",
+    kind: "get",
+    probe: true,
+    options: { rpId: "example.com", challenge: "Y2hhbGxlbmdl" },
+  }, sender);
+  await new Promise((resolve) => setImmediate(resolve));
+  const event = harness.events.find((item) => item.event === "passkeyRequest");
+  assert.ok(event);
+  assert.equal(event.payload.probe, true);
+  await harness.bridge.route({
+    command: "password.passkeyResult",
+    payload: {
+      requestId: "passkey-probe",
+      ok: true,
+      result: { id: "cred-1" },
+    },
+  });
+  const response = await pending;
+  assert.equal(response.ok, true);
+  assert.equal(response.result.id, "cred-1");
+});

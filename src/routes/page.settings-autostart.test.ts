@@ -53,6 +53,7 @@ describe("launch-at-login settings", () => {
         strokeColor: "#ff3b30",
         fillColor: null,
         strokeWidth: 4,
+        numberSize: 32,
         pencilWidth: 4,
         markerWidth: 20,
         markerTip: "round",

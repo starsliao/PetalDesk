@@ -13,6 +13,7 @@ mod models;
 mod netcheck;
 mod network;
 mod password_browser;
+pub mod passkeys;
 mod passwords;
 mod phase_match;
 mod recovery;
@@ -919,6 +920,8 @@ pub fn run() {
             mfa::lock_mfa_vault,
             passwords::get_password_status,
             passwords::list_password_entries,
+            passwords::list_passkeys,
+            passwords::delete_passkey,
             passwords::list_password_mfa_candidates,
             passwords::create_password_entry,
             passwords::update_password_entry,

@@ -8,14 +8,15 @@
     Copy,
     Eraser,
     GalleryVerticalEnd,
+    Grid3x3,
     Highlighter,
     Italic,
+    ListOrdered,
     LoaderCircle,
     Pencil,
     Pin,
     Redo2,
     Save,
-    ScanLine,
     Shapes,
     Trash2,
     Type,
@@ -41,6 +42,7 @@
     longCaptureStatusFromEvent,
     matchesScreenshotWindow,
     moveRect,
+    nextAnnotationNumber,
     normalizeRect,
     placeToolbar,
     redoHistory,
@@ -64,6 +66,7 @@
     type LongCaptureMode,
     type LongCaptureStatus,
     type LongCaptureTileRange,
+    type NumberAnnotation,
     type PathAnnotation,
     type Point,
     type Rect,
@@ -869,6 +872,8 @@
         line: toolSettings.line,
         stroke: { color: toolSettings.strokeColor, width: toolSettings.strokeWidth, lineStyle: toolSettings.lineStyle },
       };
+    } else if (next.kind === "number") {
+      next = { ...next, color: toolSettings.strokeColor, radius: Math.max(8, toolSettings.numberSize) / 2 };
     } else if (next.kind === "pencil") {
       next = { ...next, color: toolSettings.strokeColor, width: toolSettings.pencilWidth };
     } else if (next.kind === "marker") {
@@ -902,7 +907,7 @@
     void tick().then(updateViewport);
   }
 
-  function createDraft(tool: ScreenshotToolName, point: Point): Annotation {
+  function createDraft(tool: ScreenshotToolName, point: Point, source: readonly Annotation[] = history.present): Annotation {
     const rect = { x: point.x, y: point.y, width: 0, height: 0 };
     if (tool === "shape") {
       return {
@@ -916,6 +921,12 @@
         id: id(), kind: "line", line: toolSettings.line, from: point, to: point,
         stroke: { color: toolSettings.strokeColor, width: toolSettings.strokeWidth, lineStyle: toolSettings.lineStyle },
       } satisfies LineAnnotation;
+    }
+    if (tool === "number") {
+      return {
+        id: id(), kind: "number", center: point, radius: Math.max(8, toolSettings.numberSize) / 2,
+        value: nextAnnotationNumber(source), color: toolSettings.strokeColor,
+      } satisfies NumberAnnotation;
     }
     if (tool === "pencil" || tool === "marker") {
       return {
@@ -946,6 +957,7 @@
   }
 
   function validDraft(annotation: Annotation): boolean {
+    if (annotation.kind === "number") return true;
     if (annotation.kind === "line") return Math.hypot(annotation.to.x - annotation.from.x, annotation.to.y - annotation.from.y) >= 2;
     if (annotation.kind === "pencil" || annotation.kind === "marker") return annotation.points.length > 0;
     if (annotation.kind === "effect" || annotation.kind === "eraser") {
@@ -957,7 +969,8 @@
   function hitAnnotation(point: Point): Annotation | null {
     for (let index = history.present.length - 1; index >= 0; index -= 1) {
       const annotation = history.present[index];
-      if ((annotation.kind === "shape" || annotation.kind === "line" || annotation.kind === "pencil" || annotation.kind === "marker" || annotation.kind === "text")
+      if ((annotation.kind === "shape" || annotation.kind === "line" || annotation.kind === "number"
+        || annotation.kind === "pencil" || annotation.kind === "marker" || annotation.kind === "text")
         && hitTestAnnotation(annotation, point)) return annotation;
     }
     return null;
@@ -1011,6 +1024,8 @@
       longDraft = { ...longDraft, rect: roundRect(normalizeRect(longInteraction.origin, point)) };
     } else if (longDraft.kind === "line") {
       longDraft = { ...longDraft, to: point };
+    } else if (longDraft.kind === "number") {
+      longDraft = { ...longDraft, center: point };
     } else if (longDraft.kind === "pencil" || longDraft.kind === "marker") {
       const last = longDraft.points.at(-1)!;
       if (Math.hypot(point.x - last.x, point.y - last.y) >= 1.5) longDraft = { ...longDraft, points: [...longDraft.points, point] };
@@ -1028,7 +1043,7 @@
     const element = event.currentTarget as HTMLElement;
     element.setPointerCapture(event.pointerId);
     if (longActiveTool) {
-      longDraft = createDraft(longActiveTool, point);
+      longDraft = createDraft(longActiveTool, point, longHistory.present);
       longInteraction = { kind: "draw", pointerId: event.pointerId, origin: point };
       return;
     }
@@ -1179,7 +1194,10 @@
       return;
     }
 
-    const hit = hitAnnotation(point);
+    // The numbering tool is a stamp: every click adds the next number, even when
+    // the click lands on an arrow or an existing badge. Use another tool to move
+    // or delete a placed number.
+    const hit = activeTool === "number" ? null : hitAnnotation(point);
     if (hit) {
       selectedId = hit.id;
       activeTool = hit.kind;
@@ -1222,6 +1240,8 @@
       draft = { ...draft, rect: roundRect(normalizeRect(interaction.origin, current)) };
     } else if (draft.kind === "line") {
       draft = { ...draft, to: current };
+    } else if (draft.kind === "number") {
+      draft = { ...draft, center: current };
     } else if (draft.kind === "pencil" || draft.kind === "marker") {
       const last = draft.points.at(-1)!;
       if (Math.hypot(current.x - last.x, current.y - last.y) >= 1.5) draft = { ...draft, points: [...draft.points, current] };
@@ -2005,9 +2025,10 @@
       <div class="primary-tools">
         <button class:active={activeTool === "shape"} type="button" title="矩形和椭圆" aria-label="形状" onclick={() => activateTool("shape")}><Shapes size={19} /></button>
         <button class:active={activeTool === "line"} type="button" title="线条和箭头" aria-label="线条和箭头" onclick={() => activateTool("line")}><ArrowRight size={19} /></button>
+        <button class:active={activeTool === "number"} type="button" title="标序号" aria-label="标序号" onclick={() => activateTool("number")}><ListOrdered size={19} /></button>
         <button class:active={activeTool === "pencil"} type="button" title="铅笔" aria-label="铅笔" onclick={() => activateTool("pencil")}><Pencil size={19} /></button>
         <button class:active={activeTool === "marker"} type="button" title="马克笔" aria-label="马克笔" onclick={() => activateTool("marker")}><Highlighter size={19} /></button>
-        <button class:active={activeTool === "effect"} type="button" title="马赛克和模糊" aria-label="马赛克和模糊" onclick={() => activateTool("effect")}><ScanLine size={19} /></button>
+        <button class:active={activeTool === "effect"} type="button" title="马赛克和模糊" aria-label="马赛克和模糊" onclick={() => activateTool("effect")}><Grid3x3 size={19} /></button>
         <button class:active={activeTool === "text"} type="button" title="文字" aria-label="文字" onclick={() => activateTool("text")}><Type size={19} /></button>
         <button class:active={activeTool === "eraser"} type="button" title="橡皮擦" aria-label="橡皮擦" onclick={() => activateTool("eraser")}><Eraser size={19} /></button>
         <button
@@ -2059,6 +2080,7 @@
             <div class="segmented" aria-label="线条类型">
               <button class:active={toolSettings.line === "line"} type="button" onclick={() => updateSettings({ line: "line" })}>直线</button>
               <button class:active={toolSettings.line === "arrow"} type="button" onclick={() => updateSettings({ line: "arrow" })}>箭头</button>
+              <button class:active={toolSettings.line === "solid-arrow"} type="button" onclick={() => updateSettings({ line: "solid-arrow" })}>实心箭头</button>
               <button class:active={toolSettings.line === "double-arrow"} type="button" onclick={() => updateSettings({ line: "double-arrow" })}>双箭头</button>
             </div>
             <div class="segmented" aria-label="线型">
@@ -2111,6 +2133,8 @@
 
           {#if activeTool === "shape" || activeTool === "line"}
             <label class="range"><span>线宽</span><input type="range" min="1" max="20" value={toolSettings.strokeWidth} oninput={(event) => updateSettings({ strokeWidth: Number(event.currentTarget.value) }, false)} onchange={styleSelected} /></label>
+          {:else if activeTool === "number"}
+            <label class="range"><span>大小</span><input type="range" min="14" max="80" value={toolSettings.numberSize} oninput={(event) => updateSettings({ numberSize: Number(event.currentTarget.value) }, false)} onchange={styleSelected} /></label>
           {:else if activeTool === "pencil"}
             <label class="range"><span>粗细</span><input type="range" min="1" max="30" value={toolSettings.pencilWidth} oninput={(event) => updateSettings({ pencilWidth: Number(event.currentTarget.value) }, false)} onchange={styleSelected} /></label>
           {:else if activeTool === "marker"}
@@ -2184,9 +2208,10 @@
         <div class="long-tool-buttons">
           <button class:active={longActiveTool === "shape"} type="button" title="形状" aria-label="长截图形状" onclick={() => activateLongTool("shape")}><Shapes size={18} /></button>
           <button class:active={longActiveTool === "line"} type="button" title="线条和箭头" aria-label="长截图线条和箭头" onclick={() => activateLongTool("line")}><ArrowRight size={18} /></button>
+          <button class:active={longActiveTool === "number"} type="button" title="标序号" aria-label="长截图标序号" onclick={() => activateLongTool("number")}><ListOrdered size={18} /></button>
           <button class:active={longActiveTool === "pencil"} type="button" title="铅笔" aria-label="长截图铅笔" onclick={() => activateLongTool("pencil")}><Pencil size={18} /></button>
           <button class:active={longActiveTool === "marker"} type="button" title="马克笔" aria-label="长截图马克笔" onclick={() => activateLongTool("marker")}><Highlighter size={18} /></button>
-          <button class:active={longActiveTool === "effect"} type="button" title="马赛克和模糊" aria-label="长截图马赛克和模糊" onclick={() => activateLongTool("effect")}><ScanLine size={18} /></button>
+          <button class:active={longActiveTool === "effect"} type="button" title="马赛克和模糊" aria-label="长截图马赛克和模糊" onclick={() => activateLongTool("effect")}><Grid3x3 size={18} /></button>
           <button class:active={longActiveTool === "text"} type="button" title="文字" aria-label="长截图文字" onclick={() => activateLongTool("text")}><Type size={18} /></button>
           <button class:active={longActiveTool === "eraser"} type="button" title="橡皮擦" aria-label="长截图橡皮擦" onclick={() => activateLongTool("eraser")}><Eraser size={18} /></button>
           <span class="long-tool-separator"></span>
@@ -2206,6 +2231,7 @@
           <div class="segmented" aria-label="长截图线条类型">
             <button class:active={toolSettings.line === "line"} type="button" onclick={() => updateSettings({ line: "line" })}>直线</button>
             <button class:active={toolSettings.line === "arrow"} type="button" onclick={() => updateSettings({ line: "arrow" })}>箭头</button>
+            <button class:active={toolSettings.line === "solid-arrow"} type="button" onclick={() => updateSettings({ line: "solid-arrow" })}>实心箭头</button>
             <button class:active={toolSettings.line === "double-arrow"} type="button" onclick={() => updateSettings({ line: "double-arrow" })}>双箭头</button>
           </div>
         {:else if longActiveTool === "marker"}
@@ -2254,6 +2280,8 @@
 
         {#if longActiveTool === "shape" || longActiveTool === "line"}
           <label><span>线宽</span><input type="range" min="1" max="20" value={toolSettings.strokeWidth} oninput={(event) => updateSettings({ strokeWidth: Number(event.currentTarget.value) }, false)} /></label>
+        {:else if longActiveTool === "number"}
+          <label><span>大小</span><input type="range" min="14" max="80" value={toolSettings.numberSize} oninput={(event) => updateSettings({ numberSize: Number(event.currentTarget.value) }, false)} /></label>
         {:else if longActiveTool === "pencil"}
           <label><span>粗细</span><input type="range" min="1" max="30" value={toolSettings.pencilWidth} oninput={(event) => updateSettings({ pencilWidth: Number(event.currentTarget.value) }, false)} /></label>
         {:else if longActiveTool === "marker"}

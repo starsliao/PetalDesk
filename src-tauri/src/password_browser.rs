@@ -2,6 +2,10 @@ use crate::browser_bridge::BrowserFamily;
 use crate::browser_secret_bridge::{BrowserSecretBridge, BrowserSecretEvent, DiagEntry};
 use crate::error::{AppError, AppResult};
 use crate::mfa::MfaStore;
+use crate::passkeys::{
+    PasskeyAssertionOutcome, PasskeyAssertionRequest, PasskeyCreateRequest, PasskeyUser,
+    ES256_ALG,
+};
 use crate::passwords::{
     PasswordCaptureAccount, PasswordCaptureAction, PasswordCaptureCandidate, PasswordEntryInput,
     PasswordEntrySummary, PasswordEntryUpdateInput, PasswordStore, PasswordTemplateDefinition,
@@ -861,6 +865,7 @@ impl PasswordBrowserService {
                 self.handle_capture_candidate(&app.state(), &event);
                 self.maybe_arm_from_manual_capture(app, &event);
             }
+            "passkeyRequest" => self.handle_passkey_request(app, &event),
             "pageClosed" => self.handle_page_closed(&event),
             "saveDecision" => self.handle_save_decision(app, &event),
             "templateRecordingReady" => self.handle_template_recording_ready(app, &event),
@@ -873,6 +878,169 @@ impl PasswordBrowserService {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn handle_passkey_request(&self, app: &AppHandle, event: &BrowserSecretEvent) {
+        let request_id = event
+            .payload
+            .get("requestId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if request_id.is_empty() || request_id.len() > 160 {
+            return;
+        }
+        let kind = event
+            .payload
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let origin = event
+            .payload
+            .get("origin")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let options = event
+            .payload
+            .get("options")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let passkey_id = event
+            .payload
+            .get("passkeyId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let probe = event
+            .payload
+            .get("probe")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let store = app.state::<PasswordStore>();
+        let epoch = match store.require_any_epoch() {
+            Ok(epoch) => epoch,
+            Err(_) => {
+                self.send_passkey_result(
+                    &event.connection_id,
+                    &request_id,
+                    Err(passkey_error("locked", "密码保险库已锁定，请在飞花中解锁。")),
+                );
+                return;
+            }
+        };
+        let status = match store.status_at(epoch) {
+            Ok(status) => status,
+            Err(error) => {
+                self.send_passkey_result(
+                    &event.connection_id,
+                    &request_id,
+                    Err(passkey_error(&error.code, &error.message)),
+                );
+                return;
+            }
+        };
+        if status.locked || !status.available {
+            self.send_passkey_result(
+                &event.connection_id,
+                &request_id,
+                Err(passkey_error("locked", "密码保险库已锁定，请在飞花中解锁。")),
+            );
+            return;
+        }
+        let result = match kind.as_str() {
+            "create" => self.create_passkey(&store, epoch, &origin, &options),
+            "get" => self.get_passkey(
+                &store,
+                epoch,
+                &origin,
+                &options,
+                passkey_id.as_deref(),
+                probe,
+            ),
+            _ => Err(passkey_error(
+                "passkey_invalid_request",
+                "不支持的通行密钥请求。",
+            )),
+        };
+        self.send_passkey_result(&event.connection_id, &request_id, result);
+    }
+
+    fn create_passkey(
+        &self,
+        store: &PasswordStore,
+        epoch: u64,
+        origin: &str,
+        options: &Value,
+    ) -> Result<Value, Value> {
+        let request = parse_passkey_create(origin, options)?;
+        let result = store
+            .create_passkey_at(request, epoch)
+            .map_err(|error| passkey_error(&error.code, &error.message))?;
+        serde_json::to_value(result).map_err(|_| {
+            passkey_error("passkey_encoding_failed", "通行密钥结果编码失败。")
+        })
+    }
+
+    fn get_passkey(
+        &self,
+        store: &PasswordStore,
+        epoch: u64,
+        origin: &str,
+        options: &Value,
+        passkey_id: Option<&str>,
+        probe: bool,
+    ) -> Result<Value, Value> {
+        let mut request = parse_passkey_get(origin, options, passkey_id)?;
+        request.probe = probe;
+        match store.assert_passkey_at(request, epoch) {
+            Ok(PasskeyAssertionOutcome::Result(result)) => serde_json::to_value(result)
+                .map_err(|_| passkey_error("passkey_encoding_failed", "通行密钥结果编码失败。")),
+            Ok(PasskeyAssertionOutcome::SelectionRequired(choices)) => {
+                let choices = serde_json::to_value(choices).map_err(|_| {
+                    passkey_error("passkey_encoding_failed", "通行密钥列表编码失败。")
+                })?;
+                Err(serde_json::json!({
+                    "code": "selection-required",
+                    "message": "请选择要使用的通行密钥。",
+                    "choices": choices,
+                }))
+            }
+            Err(error) => Err(passkey_error(&error.code, &error.message)),
+        }
+    }
+
+    fn send_passkey_result(
+        &self,
+        connection_id: &str,
+        request_id: &str,
+        result: Result<Value, Value>,
+    ) {
+        let payload = match result {
+            Ok(result) => serde_json::json!({
+                "requestId": request_id,
+                "ok": true,
+                "result": result,
+            }),
+            Err(error) => serde_json::json!({
+                "requestId": request_id,
+                "ok": false,
+                "error": error,
+            }),
+        };
+        if let Err(error) = self.bridge.request_connection(
+            connection_id,
+            "password.passkeyResult",
+            payload,
+            Duration::from_secs(5),
+        ) {
+            self.bridge.record_event(
+                "passkey",
+                "result-send-failed",
+                format!("requestId={request_id} error={error}"),
+            );
         }
     }
 
@@ -3292,6 +3460,138 @@ fn ensure_password_window(window: &WebviewWindow) -> AppResult<()> {
             "此操作只能在密码管理器窗口中执行。",
         ))
     }
+}
+
+fn passkey_error(code: &str, message: &str) -> Value {
+    serde_json::json!({ "code": code, "message": message })
+}
+
+fn parse_passkey_create(origin: &str, options: &Value) -> Result<PasskeyCreateRequest, Value> {
+    let rp_id = options
+        .get("rp")
+        .and_then(|rp| rp.get("id"))
+        .and_then(Value::as_str)
+        .or_else(|| options.get("rpId").and_then(Value::as_str))
+        .ok_or_else(|| passkey_error("passkey_invalid_request", "通行密钥请求缺少网站标识。"))?;
+    let user = options
+        .get("user")
+        .ok_or_else(|| passkey_error("passkey_invalid_request", "通行密钥请求缺少账户信息。"))?;
+    let user_id = user
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| passkey_error("passkey_invalid_request", "通行密钥请求缺少账户标识。"))?;
+    let challenge = options
+        .get("challenge")
+        .and_then(Value::as_str)
+        .ok_or_else(|| passkey_error("passkey_invalid_request", "通行密钥请求缺少挑战。"))?;
+    let params = options
+        .get("pubKeyCredParams")
+        .and_then(Value::as_array)
+        .ok_or_else(|| passkey_error("passkey_invalid_request", "通行密钥请求缺少算法列表。"))?;
+    let algorithm = params
+        .iter()
+        .find_map(|param| {
+            let alg = param.get("alg").and_then(Value::as_i64)?;
+            let kind = param.get("type").and_then(Value::as_str)?;
+            (kind == "public-key" && alg == i64::from(ES256_ALG)).then_some(ES256_ALG)
+        })
+        .ok_or_else(|| {
+            passkey_error(
+                "passkey_algorithm_unsupported",
+                "网站要求的通行密钥算法不受支持。",
+            )
+        })?;
+    let selection = options
+        .get("authenticatorSelection")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let resident_key = selection
+        .get("requireResidentKey")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            matches!(
+                selection.get("residentKey").and_then(Value::as_str),
+                Some("required" | "preferred")
+            )
+        });
+    let user_verification = selection
+        .get("userVerification")
+        .and_then(Value::as_str)
+        .unwrap_or("preferred")
+        .to_string();
+    let exclude_credentials = options
+        .get("excludeCredentials")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("id").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Ok(PasskeyCreateRequest {
+        rp_id: rp_id.to_string(),
+        origin: origin.to_string(),
+        challenge: challenge.to_string(),
+        user: PasskeyUser {
+            id: user_id.to_string(),
+            name: user
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            display_name: user
+                .get("displayName")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        },
+        resident_key,
+        user_verification,
+        algorithm,
+        exclude_credentials,
+    })
+}
+
+fn parse_passkey_get(
+    origin: &str,
+    options: &Value,
+    passkey_id: Option<&str>,
+) -> Result<PasskeyAssertionRequest, Value> {
+    let rp_id = options
+        .get("rpId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| passkey_error("passkey_invalid_request", "通行密钥请求缺少网站标识。"))?;
+    let challenge = options
+        .get("challenge")
+        .and_then(Value::as_str)
+        .ok_or_else(|| passkey_error("passkey_invalid_request", "通行密钥请求缺少挑战。"))?;
+    let allow_credentials = options
+        .get("allowCredentials")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("id").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let user_verification = options
+        .get("userVerification")
+        .and_then(Value::as_str)
+        .unwrap_or("preferred")
+        .to_string();
+    Ok(PasskeyAssertionRequest {
+        rp_id: rp_id.to_string(),
+        origin: origin.to_string(),
+        challenge: challenge.to_string(),
+        passkey_id: passkey_id.map(str::to_string),
+        allow_credentials,
+        probe: false,
+        user_verification,
+    })
 }
 
 fn browser_error(code: &str, message: impl Into<String>) -> AppError {
@@ -5878,5 +6178,106 @@ mod tests {
         assert_eq!(status.browser, "chrome");
         assert_eq!(status.capture_permission, "unavailable");
         assert!(!status.pipe_connected);
+    }
+
+    #[test]
+    fn parses_passkey_create_options() {
+        let options = serde_json::json!({
+            "rp": { "id": "example.com", "name": "Example" },
+            "user": {
+                "id": "dXNlci0x",
+                "name": "alice@example.com",
+                "displayName": "Alice"
+            },
+            "challenge": "Y2hhbGxlbmdl",
+            "pubKeyCredParams": [{ "type": "public-key", "alg": -7 }],
+            "authenticatorSelection": {
+                "residentKey": "required",
+                "userVerification": "preferred"
+            },
+            "excludeCredentials": [
+                { "type": "public-key", "id": "ZXhpc3Rpbmc" }
+            ]
+        });
+        let request = parse_passkey_create("https://example.com", &options).unwrap();
+        assert_eq!(request.rp_id, "example.com");
+        assert_eq!(request.user.name, "alice@example.com");
+        assert_eq!(request.user.display_name, "Alice");
+        assert!(request.resident_key);
+        assert_eq!(request.algorithm, ES256_ALG);
+        assert_eq!(request.exclude_credentials, vec!["ZXhpc3Rpbmc"]);
+    }
+
+    #[test]
+    fn rejects_passkey_create_without_es256() {
+        let options = serde_json::json!({
+            "rp": { "id": "example.com" },
+            "user": { "id": "dXNlci0x", "name": "alice", "displayName": "Alice" },
+            "challenge": "Y2hhbGxlbmdl",
+            "pubKeyCredParams": [{ "type": "public-key", "alg": -257 }]
+        });
+        let error = parse_passkey_create("https://example.com", &options).unwrap_err();
+        assert_eq!(error["code"], "passkey_algorithm_unsupported");
+    }
+
+    #[test]
+    fn parses_passkey_get_options() {
+        let options = serde_json::json!({
+            "rpId": "example.com",
+            "challenge": "Y2hhbGxlbmdl",
+            "allowCredentials": [
+                { "type": "public-key", "id": "Y3JlZC0x" }
+            ],
+            "userVerification": "preferred"
+        });
+        let request =
+            parse_passkey_get("https://example.com", &options, Some("passkey-id")).unwrap();
+        assert_eq!(request.rp_id, "example.com");
+        assert_eq!(request.passkey_id.as_deref(), Some("passkey-id"));
+        assert_eq!(request.allow_credentials, vec!["Y3JlZC0x"]);
+    }
+
+    #[test]
+    fn passkey_probe_does_not_sign() {
+        let (_root, store) = test_store();
+        let service = service();
+        let epoch = store.require_active_epoch().unwrap();
+        store
+            .create_passkey_at(
+                PasskeyCreateRequest {
+                    rp_id: "example.com".to_string(),
+                    origin: "https://example.com".to_string(),
+                    challenge: "Y2hhbGxlbmdl".to_string(),
+                    user: PasskeyUser {
+                        id: "dXNlci0x".to_string(),
+                        name: "alice@example.com".to_string(),
+                        display_name: "Alice".to_string(),
+                    },
+                    resident_key: true,
+                    user_verification: "preferred".to_string(),
+                    algorithm: ES256_ALG,
+                    exclude_credentials: Vec::new(),
+                },
+                epoch,
+            )
+            .unwrap();
+        let error = service
+            .get_passkey(
+                &store,
+                epoch,
+                "https://example.com",
+                &serde_json::json!({
+                    "rpId": "example.com",
+                    "challenge": "Y2hhbGxlbmdl"
+                }),
+                None,
+                true,
+            )
+            .unwrap_err();
+        assert_eq!(error["code"], "selection-required");
+        assert_eq!(error["choices"].as_array().unwrap().len(), 1);
+        assert!(store.list_passkeys_at(epoch).unwrap()[0]
+            .last_used_at
+            .is_none());
     }
 }

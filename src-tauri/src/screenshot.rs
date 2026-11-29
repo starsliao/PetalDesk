@@ -1668,8 +1668,17 @@ fn open_pin_window(app: AppHandle, pin_id: &str) -> AppResult<String> {
             .cloned()
             .ok_or_else(|| AppError::not_found("置顶截图不存在"))?
     };
-    let (width, height) = initial_pin_size(pin.width, pin.height);
-    WebviewWindowBuilder::new(
+    // Create the window hidden, then size it in physical pixels so the pinned
+    // screenshot is shown exactly at the size it was captured, regardless of
+    // the monitor scale factor. Only shrink it when it does not fit.
+    let primary_scale = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|monitor| monitor.scale_factor())
+        .unwrap_or(1.0)
+        .max(0.1);
+    let window = WebviewWindowBuilder::new(
         &app,
         &label,
         WebviewUrl::App(format!("?screenshotPin={pin_id}").into()),
@@ -1679,20 +1688,55 @@ fn open_pin_window(app: AppHandle, pin_id: &str) -> AppResult<String> {
     .shadow(false)
     .transparent(true)
     .resizable(true)
-    .inner_size(width, height)
+    .inner_size(
+        f64::from(pin.width.max(1)) / primary_scale,
+        f64::from(pin.height.max(1)) / primary_scale,
+    )
     .always_on_top(true)
     .skip_taskbar(true)
-    .center()
+    .visible(false)
     .build()
     .map_err(|error| AppError::new("window_error", format!("创建置顶截图失败: {error}")))?;
+    let monitor_size = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|monitor| *monitor.size());
+    let (width, height) = pin_window_size(pin.width, pin.height, monitor_size);
+    if let Err(error) = window.set_size(PhysicalSize::new(width, height)) {
+        let _ = window.close();
+        return Err(AppError::new(
+            "window_error",
+            format!("调整置顶截图尺寸失败: {error}"),
+        ));
+    }
+    let _ = window.center();
+    let _ = window.show();
+    let _ = window.set_focus();
     Ok(label)
 }
 
-fn initial_pin_size(width: u32, height: u32) -> (f64, f64) {
-    let width = f64::from(width.max(1));
-    let height = f64::from(height.max(1));
-    let scale = (720.0 / width).min(520.0 / height).min(1.0);
-    (width * scale, height * scale)
+/// Pinned screenshots keep the pixel size they were captured at; they are only
+/// scaled down when they would not fit on the monitor (90% of it, keeping the
+/// aspect ratio).
+fn pin_window_size(width: u32, height: u32, monitor_size: Option<PhysicalSize<u32>>) -> (u32, u32) {
+    let width = width.max(1);
+    let height = height.max(1);
+    let scale = monitor_size
+        .map(|size| {
+            (f64::from(size.width) * 0.9 / f64::from(width))
+                .min(f64::from(size.height) * 0.9 / f64::from(height))
+        })
+        .unwrap_or(1.0)
+        .min(1.0)
+        .max(0.01);
+    let scaled_width = (f64::from(width) * scale)
+        .round()
+        .clamp(1.0, f64::from(u32::MAX));
+    let scaled_height = (f64::from(height) * scale)
+        .round()
+        .clamp(1.0, f64::from(u32::MAX));
+    (scaled_width as u32, scaled_height as u32)
 }
 
 fn hide_visible_pin_windows(app: &AppHandle) -> Vec<tauri::WebviewWindow> {
@@ -2825,18 +2869,16 @@ mod tests {
     }
 
     #[test]
-    fn pin_window_size_preserves_ratio_and_is_bounded() {
-        assert_eq!(initial_pin_size(720, 360), (720.0, 360.0));
-        assert_eq!(initial_pin_size(1440, 720), (720.0, 360.0));
-        let (width, height) = initial_pin_size(100, 1000);
-        assert_eq!(height, 520.0);
-        assert_eq!(width, 52.0);
-        assert_eq!(width / height, 0.1);
+    fn pin_window_size_keeps_captured_pixels_and_only_shrinks_to_fit() {
+        let monitor = Some(PhysicalSize::new(1920u32, 1080u32));
+        assert_eq!(pin_window_size(720, 360, monitor), (720, 360));
+        assert_eq!(pin_window_size(1440, 720, monitor), (1440, 720));
+        assert_eq!(pin_window_size(720, 360, None), (720, 360));
 
-        let (width, height) = initial_pin_size(1000, 100);
-        assert_eq!(width, 720.0);
-        assert_eq!(height, 72.0);
-        assert_eq!(width / height, 10.0);
+        // 90% of the monitor, aspect ratio preserved.
+        assert_eq!(pin_window_size(3840, 2160, monitor), (1728, 972));
+        assert_eq!(pin_window_size(100, 1000, monitor), (97, 972));
+        assert_eq!(pin_window_size(1000, 100, monitor), (1000, 100));
     }
 
     #[cfg(windows)]

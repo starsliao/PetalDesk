@@ -85,7 +85,7 @@
           <li>飞花填入已关联账户的密码，或手动登录与唯一已保存账户完全一致时，会为该标签页建立最长 5 分钟的二次验证 journey。唯一可信的 TOTP 字段可自动填入；模糊字段先询问用户，跨 origin 页面首次确认精确 HTTPS origin。飞花不点击按钮、不发送 Enter，也不主动提交表单。</li>
           <li>工具栏弹窗只知道账户是否关联 MFA。用户点击复制 MFA 后，由桌面应用重新校验当前标签页和账户关联并直接写入系统剪贴板；验证码失效本身不会清空该值，只有被其他内容替换，或用户主动锁定 MFA、退出飞花时才会清理未被替换的值。弹窗只收到剩余有效秒数，MFA ID、密钥和验证码不会返回弹窗。</li>
         </ul>
-        <p>扩展不会绕过多因素认证，只会在上述受信任流程中填入明确关联的本地 TOTP。恢复码、CAPTCHA、Passkey、短信或邮件验证码、安全密钥、CVV、邮编和优惠码完全排除。</p>
+        <p>扩展不会绕过多因素认证，只会在上述受信任流程中填入明确关联的本地 TOTP。恢复码、CAPTCHA、短信或邮件验证码、安全密钥、CVV、邮编和优惠码完全排除。顶层页面的 Passkey 请求在用户确认后交给本机飞花处理；私钥保存在桌面端加密密码库中，扩展不持久化私钥或断言结果。</p>
       </section>
 
       <section>
@@ -132,7 +132,7 @@
 
         <section>
           <h2>Controls and contact</h2>
-          <p>Password operations are bound to one session, tab, document, top-level origin, and validated target frame. Cross-origin password delegation is denied by default; the only current explicit mapping is from <code>mail.163.com</code> to its <code>dl.reg.163.com</code> login frame. HTTP and HTTPS submissions both produce save or update decisions; accepting an HTTP save shows a plaintext warning and enables later filling only for that exact origin. TOTP is bound to a separate single-use challenge and exact HTTPS origin; cross-origin OTP frames are rejected. The extension never submits a form or bypasses MFA. Recovery codes, CAPTCHA, passkeys, SMS or email codes, security keys, CVV, postal codes, and coupons are excluded.</p>
+          <p>Password operations are bound to one session, tab, document, top-level origin, and validated target frame. Cross-origin password delegation is denied by default; the only current explicit mapping is from <code>mail.163.com</code> to its <code>dl.reg.163.com</code> login frame. HTTP and HTTPS submissions both produce save or update decisions; accepting an HTTP save shows a plaintext warning and enables later filling only for that exact origin. TOTP is bound to a separate single-use challenge and exact HTTPS origin; cross-origin OTP frames are rejected. The extension never submits a form or bypasses MFA. Recovery codes, CAPTCHA, SMS or email codes, security keys, CVV, postal codes, and coupons are excluded. Top-level passkey requests are handed to the local PetalDesk app after user confirmation; private keys stay in the encrypted desktop vault and the extension never persists them.</p>
           <p>The authentication-information permission is required at install time. Users may decline it during installation (the extension cannot run without it), lock the password vault, delete accounts, or uninstall the extension. Questions can be filed through <a href="https://github.com/starsliao/PetalDesk/issues">PetalDesk GitHub Issues</a>.</p>
         </section>
       </div>

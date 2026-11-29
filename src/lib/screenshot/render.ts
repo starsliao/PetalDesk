@@ -1,9 +1,10 @@
-import { annotationBounds, clamp } from "./geometry";
+import { annotationBounds, clamp, solidArrowHead } from "./geometry";
 import type {
   Annotation,
   EffectAnnotation,
   EraserAnnotation,
   LineAnnotation,
+  NumberAnnotation,
   PathAnnotation,
   Point,
   Rect,
@@ -85,8 +86,39 @@ function arrowHead(ctx: DrawingContext, from: Point, to: Point, width: number): 
   ctx.stroke();
 }
 
+/**
+ * One filled polygon for the whole "solid-arrow": the tail starts as a point,
+ * the shaft widens linearly up to the head base, and the head flares out into
+ * a long triangle that ends in the tip.
+ */
+function drawSolidArrow(ctx: DrawingContext, from: Point, to: Point, width: number, color: string): void {
+  const head = solidArrowHead(from, to, width);
+  const angle = Math.atan2(to.y - from.y, to.x - from.x);
+  const normalX = Math.cos(angle + Math.PI / 2);
+  const normalY = Math.sin(angle + Math.PI / 2);
+  const baseX = (head.left.x + head.right.x) / 2;
+  const baseY = (head.left.y + head.right.y) / 2;
+  const shaftHalf = width / 2;
+  ctx.beginPath();
+  // Tail point: the shaft is a hairline at the start and grows towards the head.
+  ctx.moveTo(from.x, from.y);
+  ctx.lineTo(baseX + normalX * shaftHalf, baseY + normalY * shaftHalf);
+  ctx.lineTo(head.left.x, head.left.y);
+  ctx.lineTo(head.tip.x, head.tip.y);
+  ctx.lineTo(head.right.x, head.right.y);
+  ctx.lineTo(baseX - normalX * shaftHalf, baseY - normalY * shaftHalf);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
 function drawLine(ctx: DrawingContext, annotation: LineAnnotation): void {
   ctx.save();
+  if (annotation.line === "solid-arrow") {
+    drawSolidArrow(ctx, annotation.from, annotation.to, annotation.stroke.width, annotation.stroke.color);
+    ctx.restore();
+    return;
+  }
   ctx.strokeStyle = annotation.stroke.color;
   ctx.lineWidth = annotation.stroke.width;
   ctx.lineCap = "round";
@@ -156,6 +188,38 @@ function drawText(ctx: DrawingContext, annotation: TextAnnotation): void {
       ctx.fillRect(annotation.rect.x, y + annotation.fontSize + 2, width, Math.max(1, annotation.fontSize / 16));
     }
   }
+  ctx.restore();
+}
+
+function numberLabelColor(color: string): string {
+  const match = /^#?([0-9a-f]{6})$/i.exec(color.trim());
+  if (!match) return "#ffffff";
+  const value = Number.parseInt(match[1], 16);
+  const red = (value >> 16) & 255;
+  const green = (value >> 8) & 255;
+  const blue = value & 255;
+  const luminance = (0.299 * red + 0.587 * green + 0.114 * blue) / 255;
+  return luminance > 0.62 ? "#1f1f1f" : "#ffffff";
+}
+
+function drawNumber(ctx: DrawingContext, annotation: NumberAnnotation): void {
+  const radius = Math.max(6, annotation.radius);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(annotation.center.x, annotation.center.y, radius, 0, Math.PI * 2);
+  ctx.fillStyle = annotation.color;
+  ctx.fill();
+  // A ring in the label color keeps the badge readable over busy screenshots
+  // and gives light badges (yellow, white) a visible edge.
+  const labelColor = numberLabelColor(annotation.color);
+  ctx.lineWidth = Math.max(1.5, radius * 0.12);
+  ctx.strokeStyle = labelColor;
+  ctx.stroke();
+  ctx.fillStyle = labelColor;
+  ctx.font = `700 ${Math.max(9, radius * 1.05)}px "Segoe UI", "Microsoft YaHei UI", sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(String(annotation.value), annotation.center.x, annotation.center.y + radius * 0.05);
   ctx.restore();
 }
 
@@ -266,6 +330,7 @@ export function renderComposite(
   for (const annotation of annotations) {
     if (annotation.kind === "shape") drawShape(ctx, annotation);
     else if (annotation.kind === "line") drawLine(ctx, annotation);
+    else if (annotation.kind === "number") drawNumber(ctx, annotation);
     else if (annotation.kind === "pencil" || annotation.kind === "marker") drawFreePath(ctx, annotation);
     else if (annotation.kind === "text") drawText(ctx, annotation);
     else if (annotation.kind === "effect") drawEffect(ctx, annotation, width, height);

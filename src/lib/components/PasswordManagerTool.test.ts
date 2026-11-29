@@ -472,6 +472,7 @@ describe("PasswordManagerTool", () => {
     const api: PasswordApi = { ...base, getBrowserStatus, startFill, startTemplateRecording };
     const view = render(PasswordManagerTool, { api });
 
+    await view.findAllByRole("button", { name: "打开并填充 Google Workspace" });
     expect(await view.findByText("Chrome 已连接")).toBeInTheDocument();
     expect(getBrowserStatus.mock.calls.slice(0, 3)).toEqual([["chrome"], ["firefox"], ["edge"]]);
     const selector = view.getByRole("combobox", { name: "选择浏览器" }) as HTMLSelectElement;

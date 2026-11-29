@@ -8,6 +8,7 @@
 
   const CONTENT_MESSAGE_TYPE = "petaldesk.password.command";
   const CONTENT_MESSAGE_PREFIX = "petaldesk.password.";
+  const PASSKEY_MESSAGE_PREFIX = "petaldesk.passkey.";
   const POPUP_MESSAGE_PREFIX = "petaldesk.popup.";
   const SESSION_TTL_MS = 5 * 60 * 1_000;
   const RECORDING_TTL_MS = 5 * 60 * 1_000;
@@ -24,6 +25,7 @@
     "password-fill",
     "password-capture",
     "second-factor-fill-v1",
+    "passkey-v1",
   ]);
   const COMMANDS = new Set([
     "password.open",
@@ -48,6 +50,7 @@
     "password.copyMfaResult",
     "password.deleteResult",
     "password.capturePreferenceResult",
+    "password.passkeyResult",
   ]);
   const SAVE_ACTIONS = new Set(["new", "update", "replace", "ignore"]);
   const CAPTURE_PROMPT_ACTIONS = new Set(["new", "update", "select"]);
@@ -124,6 +127,7 @@
     const pendingMfaCopies = new Map();
     const pendingDeletes = new Map();
     const pendingCapturePreferences = new Map();
+    const pendingPasskeys = new Map();
     const diagnostics = {
       lastCommandAt: null,
       lastCommandErrorCode: null,
@@ -1843,6 +1847,103 @@
       };
     }
 
+    async function onPasskeyCreate(message, sender) {
+      return onPasskeyRequest(message, sender, "create");
+    }
+
+    async function onPasskeyGet(message, sender) {
+      return onPasskeyRequest(message, sender, "get");
+    }
+
+    async function onPasskeyRequest(message, sender, kind) {
+      const binding = senderBinding(sender);
+      if (binding.frameId !== 0) {
+        throw bridgeError("PASSWORD_TARGET_INVALID", "Passkeys are only available in the top-level page");
+      }
+      const requestId = requiredString(message.requestId, "requestId", 160);
+      const options = message.options && typeof message.options === "object" ? message.options : {};
+      const passkeyId = typeof message.passkeyId === "string" && message.passkeyId
+        ? message.passkeyId
+        : null;
+      const probe = message.probe === true;
+      const payload = {
+        requestId,
+        kind,
+        origin: binding.origin,
+        tabId: binding.tabId,
+        frameId: binding.frameId,
+        documentId: binding.documentId,
+        options,
+        ...(passkeyId ? { passkeyId } : {}),
+        ...(probe ? { probe: true } : {}),
+      };
+      return requestPasskeyResult(payload);
+    }
+
+    async function onPasskeyOpenManager(sender) {
+      const binding = senderBinding(sender);
+      postEvent("openPasswordManager", { tabId: binding.tabId });
+      return { ok: true };
+    }
+
+    function requestPasskeyResult(payload) {
+      if (pendingPasskeys.has(payload.requestId)) {
+        return Promise.reject(
+          bridgeError("PASSKEY_REQUEST_DUPLICATE", "The passkey request is already pending"),
+        );
+      }
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingPasskeys.delete(payload.requestId);
+          reject(bridgeError("PASSKEY_TIMEOUT", "PetalDesk did not answer the passkey request"));
+        }, 180_000);
+        pendingPasskeys.set(payload.requestId, {
+          tabId: payload.tabId,
+          resolve,
+          reject,
+          timer,
+        });
+        let posted = false;
+        try {
+          posted = postEvent("passkeyRequest", payload);
+        } finally {
+          if (!posted) {
+            clearTimeout(timer);
+            pendingPasskeys.delete(payload.requestId);
+            reject(bridgeError("PASSWORD_NATIVE_DISCONNECTED", "PetalDesk native host is disconnected"));
+          }
+        }
+      });
+    }
+
+    function passkeyResult(payload) {
+      const requestId = requiredString(payload.requestId, "requestId", 160);
+      const pending = pendingPasskeys.get(requestId);
+      if (!pending) {
+        throw bridgeError("PASSKEY_REQUEST_UNKNOWN", "The passkey request is no longer pending");
+      }
+      if (pending.timer != null) clearTimeout(pending.timer);
+      pendingPasskeys.delete(requestId);
+      pending.resolve(payload.ok === false
+        ? {
+            ok: false,
+            error: payload.error || {
+              code: "PASSKEY_FAILED",
+              message: "PetalDesk passkey request failed",
+            },
+          }
+        : { ok: true, result: payload.result });
+      return { ok: true };
+    }
+
+    function clearPendingPasskeys(code, message) {
+      for (const [requestId, pending] of Array.from(pendingPasskeys.entries())) {
+        if (pending.timer != null) clearTimeout(pending.timer);
+        pendingPasskeys.delete(requestId);
+        pending.reject(bridgeError(code, message));
+      }
+    }
+
     function routeCommand(request) {
       const command = String(request.command || "");
       const payload = request.payload && typeof request.payload === "object" ? request.payload : {};
@@ -1869,6 +1970,7 @@
         case "password.copyMfaResult": return copyMfaResult(payload);
         case "password.deleteResult": return deleteResult(payload);
         case "password.capturePreferenceResult": return capturePreferenceResult(payload);
+        case "password.passkeyResult": return passkeyResult(payload);
         default:
           throw bridgeError("PASSWORD_COMMAND_UNSUPPORTED", `Unsupported password command: ${command || "<empty>"}`);
       }
@@ -3134,6 +3236,9 @@
         case "petaldesk.password.second-factor-candidates": return onSecondFactorCandidates(message, sender);
         case "petaldesk.password.second-factor-confirm": return onSecondFactorConfirm(message, sender);
         case "petaldesk.password.second-factor-cancel": return onSecondFactorCancel(message, sender);
+        case "petaldesk.passkey.create": return onPasskeyCreate(message, sender);
+        case "petaldesk.passkey.get": return onPasskeyGet(message, sender);
+        case "petaldesk.passkey.open-manager": return onPasskeyOpenManager(sender);
         default: return null;
       }
     }
@@ -3141,8 +3246,9 @@
     api.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!message || typeof message.type !== "string") return false;
       const isContentMessage = message.type.startsWith(CONTENT_MESSAGE_PREFIX);
+      const isPasskeyMessage = message.type.startsWith(PASSKEY_MESSAGE_PREFIX);
       const isPopupMessage = message.type.startsWith(POPUP_MESSAGE_PREFIX);
-      if (!isContentMessage && !isPopupMessage) return false;
+      if (!isContentMessage && !isPasskeyMessage && !isPopupMessage) return false;
       const handler = isPopupMessage
         ? () => onPopupMessage(message, sender)
         : () => onContentMessage(message, sender);
@@ -3180,6 +3286,15 @@
             rejectPendingDelete(
               requestId,
               bridgeError("PASSWORD_TARGET_MISMATCH", "The delete request tab was closed"),
+            );
+          }
+        }
+        for (const [requestId, pending] of Array.from(pendingPasskeys.entries())) {
+          if (pending.tabId === tabId) {
+            if (pending.timer != null) clearTimeout(pending.timer);
+            pendingPasskeys.delete(requestId);
+            pending.reject(
+              bridgeError("PASSWORD_TARGET_MISMATCH", "The passkey request tab was closed"),
             );
           }
         }
@@ -3257,6 +3372,10 @@
         "PetalDesk native host is disconnected",
       );
       clearPendingCapturePreferences(
+        "PASSWORD_NATIVE_DISCONNECTED",
+        "PetalDesk native host is disconnected",
+      );
+      clearPendingPasskeys(
         "PASSWORD_NATIVE_DISCONNECTED",
         "PetalDesk native host is disconnected",
       );

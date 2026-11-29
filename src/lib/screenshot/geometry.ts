@@ -86,9 +86,57 @@ export function distanceToSegment(point: Point, from: Point, to: Point): number 
   return Math.hypot(point.x - (from.x + t * dx), point.y - (from.y + t * dy));
 }
 
+export interface ArrowHead {
+  tip: Point;
+  left: Point;
+  right: Point;
+  length: number;
+}
+
+/**
+ * Geometry of the filled arrowhead used by the "solid-arrow" line style.
+ * The head is a long, narrow triangle: its tip sits exactly on the line end,
+ * and the base sits on the line so the shaft can stop where the head starts.
+ */
+export function solidArrowHead(from: Point, to: Point, width: number): ArrowHead {
+  const angle = Math.atan2(to.y - from.y, to.x - from.x);
+  const distance = Math.hypot(to.x - from.x, to.y - from.y);
+  const length = Math.max(1, Math.min(Math.max(10, width * 5), distance * 0.6));
+  const halfWidth = length * 0.24;
+  const baseX = to.x - Math.cos(angle) * length;
+  const baseY = to.y - Math.sin(angle) * length;
+  const normalX = Math.cos(angle + Math.PI / 2);
+  const normalY = Math.sin(angle + Math.PI / 2);
+  return {
+    tip: { x: to.x, y: to.y },
+    left: { x: baseX + normalX * halfWidth, y: baseY + normalY * halfWidth },
+    right: { x: baseX - normalX * halfWidth, y: baseY - normalY * halfWidth },
+    length,
+  };
+}
+
+export function pointInTriangle(point: Point, a: Point, b: Point, c: Point): boolean {
+  const cross = (p1: Point, p2: Point, p3: Point): number =>
+    (p2.x - p1.x) * (p3.y - p1.y) - (p2.y - p1.y) * (p3.x - p1.x);
+  const first = cross(a, b, point);
+  const second = cross(b, c, point);
+  const third = cross(c, a, point);
+  const hasNegative = first < 0 || second < 0 || third < 0;
+  const hasPositive = first > 0 || second > 0 || third > 0;
+  return !(hasNegative && hasPositive);
+}
+
 export function annotationBounds(annotation: Annotation): Rect {
   if (annotation.kind === "shape" || annotation.kind === "text") return { ...annotation.rect };
   if (annotation.kind === "line") return normalizeRect(annotation.from, annotation.to);
+  if (annotation.kind === "number") {
+    return {
+      x: annotation.center.x - annotation.radius,
+      y: annotation.center.y - annotation.radius,
+      width: annotation.radius * 2,
+      height: annotation.radius * 2,
+    };
+  }
   if ("width" in annotation) {
     const points = annotation.points;
     if (points.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
@@ -144,7 +192,15 @@ export function hitTestAnnotation(annotation: Annotation, point: Point, toleranc
     return !pointInRect(point, inner);
   }
   if (annotation.kind === "line") {
-    return distanceToSegment(point, annotation.from, annotation.to) <= Math.max(tolerance, annotation.stroke.width / 2);
+    if (distanceToSegment(point, annotation.from, annotation.to) <= Math.max(tolerance, annotation.stroke.width / 2)) {
+      return true;
+    }
+    if (annotation.line !== "solid-arrow") return false;
+    const head = solidArrowHead(annotation.from, annotation.to, annotation.stroke.width);
+    return pointInTriangle(point, head.tip, head.left, head.right);
+  }
+  if (annotation.kind === "number") {
+    return Math.hypot(point.x - annotation.center.x, point.y - annotation.center.y) <= annotation.radius + tolerance;
   }
   if (annotation.kind === "text") return pointInRect(point, annotation.rect, tolerance);
   if ("width" in annotation) {
@@ -176,6 +232,12 @@ export function translateAnnotation(annotation: Annotation, delta: Point): Annot
       to: { x: annotation.to.x + delta.x, y: annotation.to.y + delta.y },
     };
   }
+  if (annotation.kind === "number") {
+    return {
+      ...annotation,
+      center: { x: annotation.center.x + delta.x, y: annotation.center.y + delta.y },
+    };
+  }
   if ("width" in annotation) {
     return {
       ...annotation,
@@ -202,6 +264,7 @@ export function scaleAnnotation(annotation: Annotation, from: Rect, to: Rect): A
     return { ...annotation, rect: normalizeRect(topLeft, bottomRight) };
   }
   if (annotation.kind === "line") return { ...annotation, from: map(annotation.from), to: map(annotation.to) };
+  if (annotation.kind === "number") return { ...annotation, center: map(annotation.center) };
   if ("width" in annotation) {
     return { ...annotation, points: annotation.points.map(map) };
   }

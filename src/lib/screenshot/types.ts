@@ -28,13 +28,14 @@ export type ResizeHandle = "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "nw";
 export type ScreenshotToolName =
   | "shape"
   | "line"
+  | "number"
   | "pencil"
   | "marker"
   | "effect"
   | "text"
   | "eraser";
 export type ShapeKind = "rectangle" | "ellipse";
-export type LineKind = "line" | "arrow" | "double-arrow";
+export type LineKind = "line" | "arrow" | "solid-arrow" | "double-arrow";
 export type LineStyle = "solid" | "dashed";
 export type EffectKind = "mosaic" | "blur";
 export type DrawMode = "brush" | "rectangle";
@@ -64,6 +65,14 @@ export interface LineAnnotation extends AnnotationBase {
   from: Point;
   to: Point;
   stroke: StrokeStyle;
+}
+
+export interface NumberAnnotation extends AnnotationBase {
+  kind: "number";
+  center: Point;
+  radius: number;
+  value: number;
+  color: string;
 }
 
 export interface PathAnnotation extends AnnotationBase {
@@ -108,6 +117,7 @@ export interface EraserAnnotation extends AnnotationBase {
 export type Annotation =
   | ShapeAnnotation
   | LineAnnotation
+  | NumberAnnotation
   | PathAnnotation
   | TextAnnotation
   | EffectAnnotation
@@ -120,6 +130,7 @@ export interface ToolSettings {
   strokeColor: string;
   fillColor: string | null;
   strokeWidth: number;
+  numberSize: number;
   pencilWidth: number;
   markerWidth: number;
   markerTip: MarkerTip;
@@ -139,11 +150,12 @@ export interface ToolSettings {
 
 export const DEFAULT_TOOL_SETTINGS: ToolSettings = {
   shape: "rectangle",
-  line: "arrow",
+  line: "solid-arrow",
   lineStyle: "solid",
   strokeColor: "#ff3b30",
   fillColor: null,
   strokeWidth: 4,
+  numberSize: 32,
   pencilWidth: 4,
   markerWidth: 20,
   markerTip: "round",
@@ -160,6 +172,17 @@ export const DEFAULT_TOOL_SETTINGS: ToolSettings = {
   textItalic: false,
   textUnderline: false,
 };
+
+/**
+ * Number labels auto-increment: the next click always gets one more than the
+ * highest number currently on the canvas, so undoing the last number reuses it.
+ */
+export function nextAnnotationNumber(annotations: readonly Annotation[]): number {
+  return annotations.reduce(
+    (highest, annotation) => annotation.kind === "number" ? Math.max(highest, annotation.value) : highest,
+    0,
+  ) + 1;
+}
 
 export type ColorFormat = "hex" | "rgb";
 

@@ -6,6 +6,11 @@
 //! deliberately never contain a password.
 
 use crate::error::{AppError, AppResult};
+use crate::passkeys::{
+    build_assertion, generate_credential, PasskeyAssertionOutcome, PasskeyAssertionRequest,
+    PasskeyCreateRequest, PasskeyCreateResult, PasskeyError,
+    PasskeySummary, StoredPasskey, ES256_ALG,
+};
 use crate::storage::{
     atomic_write, atomic_write_json, ensure_managed_subdirectory, INTERNAL_DATA_DIR,
 };
@@ -62,6 +67,7 @@ const RECOVERY_PASSWORD_MIN_CHARS: usize = 12;
 const RECOVERY_PASSWORD_MAX_BYTES: usize = 1024;
 const MAX_VAULT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_VAULT_ENTRIES: usize = 10_000;
+const MAX_PASSKEYS: usize = 2_000;
 const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
 const MAX_TIMESTAMP_BYTES: usize = 64;
 const MAX_SITE_NAME_BYTES: usize = 512;
@@ -488,6 +494,8 @@ struct RecoveryKeyEnvelope {
 struct VaultPayload {
     schema_version: u32,
     entries: Vec<StoredPasswordEntry>,
+    #[serde(default)]
+    passkeys: Vec<StoredPasskey>,
 }
 
 #[derive(Serialize)]
@@ -495,6 +503,8 @@ struct VaultPayload {
 struct CurrentVaultPayload<'a> {
     schema_version: u32,
     entries: &'a [StoredPasswordEntry],
+    #[serde(default)]
+    passkeys: &'a [StoredPasskey],
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1250,6 +1260,156 @@ impl PasswordStore {
         let removed = vault.payload.entries.remove(index);
         if let Err(error) = self.save_vault(vault) {
             vault.payload.entries.insert(index, removed);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    // ----- Passkeys -----
+
+    pub(crate) fn list_passkeys_at(&self, epoch: u64) -> AppResult<Vec<PasskeySummary>> {
+        let _lifecycle = lock_unpoisoned(&self.lifecycle_lock);
+        self.validate_epoch(epoch)?;
+        let mut runtime = lock_unpoisoned(&self.runtime);
+        self.ensure_unlocked(&mut runtime)?;
+        let vault = runtime.vault.as_ref().ok_or_else(generic_vault_error)?;
+        Ok(vault
+            .payload
+            .passkeys
+            .iter()
+            .map(StoredPasskey::summary)
+            .collect())
+    }
+
+    pub(crate) fn create_passkey_at(
+        &self,
+        request: PasskeyCreateRequest,
+        epoch: u64,
+    ) -> AppResult<PasskeyCreateResult> {
+        let _lifecycle = lock_unpoisoned(&self.lifecycle_lock);
+        self.validate_epoch(epoch)?;
+        let mut runtime = lock_unpoisoned(&self.runtime);
+        self.ensure_unlocked(&mut runtime)?;
+        let vault = runtime.vault.as_mut().ok_or_else(generic_vault_error)?;
+        if vault.payload.passkeys.len() >= MAX_PASSKEYS {
+            return Err(AppError::new(
+                "password_passkey_limit",
+                "通行密钥数量已达到上限。",
+            ));
+        }
+        let (passkey, result) = generate_credential(&request, &vault.payload.passkeys)
+            .map_err(passkey_error)?;
+        vault.payload.passkeys.push(passkey);
+        if let Err(error) = self.save_vault(vault) {
+            vault.payload.passkeys.pop();
+            return Err(error);
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn assert_passkey_at(
+        &self,
+        request: PasskeyAssertionRequest,
+        epoch: u64,
+    ) -> AppResult<PasskeyAssertionOutcome> {
+        let _lifecycle = lock_unpoisoned(&self.lifecycle_lock);
+        self.validate_epoch(epoch)?;
+        let mut runtime = lock_unpoisoned(&self.runtime);
+        self.ensure_unlocked(&mut runtime)?;
+        let vault = runtime.vault.as_mut().ok_or_else(generic_vault_error)?;
+        let rp_id = request.rp_id.trim().to_ascii_lowercase();
+        let allow = &request.allow_credentials;
+        let matches = vault
+            .payload
+            .passkeys
+            .iter()
+            .enumerate()
+            .filter(|(_, passkey)| passkey.rp_id.eq_ignore_ascii_case(&rp_id))
+            .filter(|(_, passkey)| {
+                allow.is_empty()
+                    || allow
+                        .iter()
+                        .any(|credential_id| credential_id == &passkey.credential_id)
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let index = if let Some(passkey_id) = request.passkey_id.as_deref() {
+            let index = vault
+                .payload
+                .passkeys
+                .iter()
+                .position(|passkey| passkey.id == passkey_id)
+                .ok_or_else(|| AppError::not_found("没有找到这个通行密钥。"))?;
+            let passkey = &vault.payload.passkeys[index];
+            if !passkey.rp_id.eq_ignore_ascii_case(&rp_id)
+                || (!allow.is_empty()
+                    && !allow
+                        .iter()
+                        .any(|credential_id| credential_id == &passkey.credential_id))
+            {
+                return Err(passkey_error(PasskeyError::CredentialNotFound));
+            }
+            index
+        } else {
+            match matches.as_slice() {
+                [] => return Err(passkey_error(PasskeyError::CredentialNotFound)),
+                [index] => *index,
+                _ => {
+                    return Ok(PasskeyAssertionOutcome::SelectionRequired(
+                        matches
+                            .iter()
+                            .map(|index| vault.payload.passkeys[*index].summary())
+                            .collect(),
+                    ));
+                }
+            }
+        };
+        if request.probe {
+            return Ok(PasskeyAssertionOutcome::SelectionRequired(vec![
+                vault.payload.passkeys[index].summary(),
+            ]));
+        }
+        let (result, sign_count) = {
+            let passkey = &vault.payload.passkeys[index];
+            build_assertion(passkey, &request).map_err(passkey_error)?
+        };
+        let previous = {
+            let passkey = &vault.payload.passkeys[index];
+            (passkey.sign_count, passkey.last_used_at.clone(), passkey.updated_at.clone())
+        };
+        let now = vault_timestamp();
+        {
+            let passkey = &mut vault.payload.passkeys[index];
+            passkey.sign_count = sign_count;
+            passkey.last_used_at = Some(now.clone());
+            passkey.updated_at = now;
+        }
+        if let Err(error) = self.save_vault(vault) {
+            let passkey = &mut vault.payload.passkeys[index];
+            passkey.sign_count = previous.0;
+            passkey.last_used_at = previous.1;
+            passkey.updated_at = previous.2;
+            return Err(error);
+        }
+        Ok(PasskeyAssertionOutcome::Result(result))
+    }
+
+    pub(crate) fn delete_passkey_at(&self, id: &str, epoch: u64) -> AppResult<()> {
+        validate_entry_id(id)?;
+        let _lifecycle = lock_unpoisoned(&self.lifecycle_lock);
+        self.validate_epoch(epoch)?;
+        let mut runtime = lock_unpoisoned(&self.runtime);
+        self.ensure_unlocked(&mut runtime)?;
+        let vault = runtime.vault.as_mut().ok_or_else(generic_vault_error)?;
+        let index = vault
+            .payload
+            .passkeys
+            .iter()
+            .position(|passkey| passkey.id == id)
+            .ok_or_else(|| AppError::not_found("没有找到这个通行密钥。"))?;
+        let removed = vault.payload.passkeys.remove(index);
+        if let Err(error) = self.save_vault(vault) {
+            vault.payload.passkeys.insert(index, removed);
             return Err(error);
         }
         Ok(())
@@ -2114,6 +2274,7 @@ fn new_empty_vault() -> AppResult<UnlockedVault> {
         payload: VaultPayload {
             schema_version: VAULT_SCHEMA_VERSION,
             entries: Vec::new(),
+            passkeys: Vec::new(),
         },
         key,
         dpapi_wrapped_key,
@@ -2276,6 +2437,7 @@ fn serialize_vault_with_schema(vault: &UnlockedVault, schema_version: u32) -> Ap
     let payload = CurrentVaultPayload {
         schema_version,
         entries: &vault.payload.entries,
+        passkeys: &vault.payload.passkeys,
     };
     let mut plaintext =
         Zeroizing::new(serde_json::to_vec(&payload).map_err(|_| generic_vault_error())?);
@@ -2335,6 +2497,44 @@ fn validate_payload(payload: &VaultPayload) -> AppResult<()> {
         {
             return Err(generic_vault_error());
         }
+    }
+    if payload.passkeys.len() > MAX_PASSKEYS {
+        return Err(generic_vault_error());
+    }
+    let mut passkey_ids = HashSet::with_capacity(payload.passkeys.len());
+    let mut credential_ids = HashSet::with_capacity(payload.passkeys.len());
+    for passkey in &payload.passkeys {
+        validate_stored_passkey(passkey)?;
+        if !passkey_ids.insert(passkey.id.as_str())
+            || !credential_ids.insert((passkey.rp_id.as_str(), passkey.credential_id.as_str()))
+        {
+            return Err(generic_vault_error());
+        }
+    }
+    Ok(())
+}
+
+fn validate_stored_passkey(passkey: &StoredPasskey) -> AppResult<()> {
+    if Uuid::parse_str(&passkey.id).is_err() {
+        return Err(generic_vault_error());
+    }
+    if passkey.rp_id.is_empty()
+        || passkey.rp_id.len() > MAX_ORIGIN_BYTES
+        || passkey.algorithm != ES256_ALG
+        || passkey.credential_id.is_empty()
+        || passkey.credential_id.len() > 256
+        || passkey.private_key.is_empty()
+        || passkey.private_key.len() > 128
+        || passkey.public_key.is_empty()
+        || passkey.public_key.len() > 256
+        || !is_valid_vault_timestamp(&passkey.created_at)
+        || !is_valid_vault_timestamp(&passkey.updated_at)
+        || passkey
+            .last_used_at
+            .as_deref()
+            .is_some_and(|value| !is_valid_vault_timestamp(value))
+    {
+        return Err(generic_vault_error());
     }
     Ok(())
 }
@@ -2404,6 +2604,10 @@ fn ensure_unique_account(
         ));
     }
     Ok(())
+}
+
+fn passkey_error(error: PasskeyError) -> AppError {
+    AppError::new(error.code(), error.message())
 }
 
 fn validate_entry_id(value: &str) -> AppResult<()> {
@@ -3345,6 +3549,35 @@ pub async fn list_password_entries(
 }
 
 #[tauri::command]
+pub async fn list_passkeys(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> AppResult<Vec<PasskeySummary>> {
+    ensure_password_window(&window)?;
+    let epoch = app.state::<PasswordStore>().require_active_epoch()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<PasswordStore>().list_passkeys_at(epoch)
+    })
+    .await
+    .map_err(|_| AppError::new("password_task_error", "读取通行密钥任务异常结束。"))?
+}
+
+#[tauri::command]
+pub async fn delete_passkey(
+    app: AppHandle,
+    window: WebviewWindow,
+    passkey_id: String,
+) -> AppResult<()> {
+    ensure_password_window(&window)?;
+    let epoch = app.state::<PasswordStore>().require_active_epoch()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<PasswordStore>().delete_passkey_at(&passkey_id, epoch)
+    })
+    .await
+    .map_err(|_| AppError::new("password_task_error", "删除通行密钥任务异常结束。"))?
+}
+
+#[tauri::command]
 pub async fn list_password_mfa_candidates(
     app: AppHandle,
     window: WebviewWindow,
@@ -3664,6 +3897,8 @@ pub async fn lock_password_vault(app: AppHandle, window: WebviewWindow) -> AppRe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::passkeys::PasskeyUser;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use tempfile::{tempdir, TempDir};
 
     const RECOVERY_PASSWORD: &str = "petaldesk-password-recovery";
@@ -4748,5 +4983,173 @@ mod tests {
             .unwrap();
         assert_eq!(create.action, PasswordCaptureAction::Create);
         assert_eq!(create.account_choices.len(), MAX_CAPTURE_ACCOUNT_CHOICES);
+    }
+
+    fn passkey_create_request(rp_id: &str, origin: &str, user_id: &str) -> PasskeyCreateRequest {
+        PasskeyCreateRequest {
+            rp_id: rp_id.to_string(),
+            origin: origin.to_string(),
+            challenge: URL_SAFE_NO_PAD.encode(b"challenge-123"),
+            user: PasskeyUser {
+                id: URL_SAFE_NO_PAD.encode(user_id.as_bytes()),
+                name: format!("{user_id}@example.com"),
+                display_name: user_id.to_string(),
+            },
+            resident_key: true,
+            user_verification: "preferred".to_string(),
+            algorithm: ES256_ALG,
+            exclude_credentials: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn passkey_create_assert_and_delete_round_trip() {
+        let (_root, store) = test_store();
+        let epoch = store.require_active_epoch().unwrap();
+        let created = store
+            .create_passkey_at(
+                passkey_create_request("example.com", "https://example.com", "alice"),
+                epoch,
+            )
+            .unwrap();
+        let passkeys = store.list_passkeys_at(epoch).unwrap();
+        assert_eq!(passkeys.len(), 1);
+        assert_eq!(passkeys[0].rp_id, "example.com");
+        assert_eq!(passkeys[0].user_name, "alice@example.com");
+
+        let assertion = store
+            .assert_passkey_at(
+                PasskeyAssertionRequest {
+                    rp_id: "example.com".to_string(),
+                    origin: "https://example.com".to_string(),
+                    challenge: URL_SAFE_NO_PAD.encode(b"challenge-456"),
+                    passkey_id: Some(passkeys[0].id.clone()),
+                    allow_credentials: vec![created.id.clone()],
+                    probe: false,
+                    user_verification: "preferred".to_string(),
+                },
+                epoch,
+            )
+            .unwrap();
+        let PasskeyAssertionOutcome::Result(assertion) = assertion else {
+            panic!("expected an assertion result");
+        };
+        assert_eq!(assertion.id, created.id);
+        assert!(!assertion.signature.is_empty());
+
+        store.delete_passkey_at(&passkeys[0].id, epoch).unwrap();
+        assert!(store.list_passkeys_at(epoch).unwrap().is_empty());
+    }
+
+    #[test]
+    fn passkey_assertion_requires_selection_for_multiple_accounts() {
+        let (_root, store) = test_store();
+        let epoch = store.require_active_epoch().unwrap();
+        store
+            .create_passkey_at(
+                passkey_create_request("example.com", "https://example.com", "alice"),
+                epoch,
+            )
+            .unwrap();
+        store
+            .create_passkey_at(
+                passkey_create_request("example.com", "https://example.com", "bob"),
+                epoch,
+            )
+            .unwrap();
+        let choices = store
+            .assert_passkey_at(
+                PasskeyAssertionRequest {
+                    rp_id: "example.com".to_string(),
+                    origin: "https://example.com".to_string(),
+                    challenge: URL_SAFE_NO_PAD.encode(b"challenge-789"),
+                    passkey_id: None,
+                    allow_credentials: Vec::new(),
+                    probe: false,
+                    user_verification: "preferred".to_string(),
+                },
+                epoch,
+            )
+            .unwrap();
+        let PasskeyAssertionOutcome::SelectionRequired(choices) = choices else {
+            panic!("expected an account selection");
+        };
+        assert_eq!(choices.len(), 2);
+        let selected = &choices[0];
+        let result = store
+            .assert_passkey_at(
+                PasskeyAssertionRequest {
+                    rp_id: "example.com".to_string(),
+                    origin: "https://example.com".to_string(),
+                    challenge: URL_SAFE_NO_PAD.encode(b"challenge-789"),
+                    passkey_id: Some(selected.id.clone()),
+                    allow_credentials: Vec::new(),
+                    probe: false,
+                    user_verification: "preferred".to_string(),
+                },
+                epoch,
+            )
+            .unwrap();
+        assert!(matches!(result, PasskeyAssertionOutcome::Result(_)));
+    }
+
+    #[test]
+    fn passkey_create_rejects_rp_id_from_another_site() {
+        let (_root, store) = test_store();
+        let epoch = store.require_active_epoch().unwrap();
+        let error = store
+            .create_passkey_at(
+                passkey_create_request("other.com", "https://example.com", "alice"),
+                epoch,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "passkey_invalid_rp_id");
+    }
+
+    #[test]
+    fn passkey_probe_lists_matches_without_signing() {
+        let (_root, store) = test_store();
+        let epoch = store.require_active_epoch().unwrap();
+        store
+            .create_passkey_at(
+                passkey_create_request("example.com", "https://example.com", "alice"),
+                epoch,
+            )
+            .unwrap();
+        let probe = store
+            .assert_passkey_at(
+                PasskeyAssertionRequest {
+                    rp_id: "example.com".to_string(),
+                    origin: "https://example.com".to_string(),
+                    challenge: URL_SAFE_NO_PAD.encode(b"challenge-probe"),
+                    passkey_id: None,
+                    allow_credentials: Vec::new(),
+                    probe: true,
+                    user_verification: "preferred".to_string(),
+                },
+                epoch,
+            )
+            .unwrap();
+        let PasskeyAssertionOutcome::SelectionRequired(choices) = probe else {
+            panic!("expected a probe selection");
+        };
+        assert_eq!(choices.len(), 1);
+        assert!(store.list_passkeys_at(epoch).unwrap()[0].last_used_at.is_none());
+
+        let missing = store
+            .assert_passkey_at(
+                PasskeyAssertionRequest {
+                    rp_id: "other.com".to_string(),
+                    origin: "https://other.com".to_string(),
+                    challenge: URL_SAFE_NO_PAD.encode(b"challenge-probe"),
+                    passkey_id: None,
+                    allow_credentials: Vec::new(),
+                    probe: true,
+                    user_verification: "preferred".to_string(),
+                },
+                epoch,
+            )
+            .unwrap_err();
+        assert_eq!(missing.code, "passkey_credential_not_found");
     }
 }

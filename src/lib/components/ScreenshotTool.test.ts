@@ -20,6 +20,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: tauri.listen }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => tauri.currentWindow }));
 
 const drawImageSpy = vi.fn();
+const canvasContexts: CanvasRenderingContext2D[] = [];
 
 class TestImageBitmap {
   width = 800;
@@ -28,7 +29,7 @@ class TestImageBitmap {
 }
 
 function canvasContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
-  return {
+  const context = {
     canvas,
     save: vi.fn(),
     restore: vi.fn(),
@@ -66,6 +67,8 @@ function canvasContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
     font: "10px sans-serif",
     textBaseline: "alphabetic",
   } as unknown as CanvasRenderingContext2D;
+  canvasContexts.push(context);
+  return context;
 }
 
 type ScreenshotApiMock = ScreenshotApi & Record<
@@ -148,6 +151,7 @@ function mockApi(): ScreenshotApiMock {
 
 beforeEach(() => {
   drawImageSpy.mockReset();
+  canvasContexts.length = 0;
   tauri.listeners.clear();
   tauri.listen.mockReset();
   tauri.listen.mockImplementation(async (name: string, callback: (event: { payload: unknown }) => void) => {
@@ -270,6 +274,30 @@ describe("ScreenshotTool", () => {
     await fireEvent.click(rendered.getByRole("button", { name: "撤销" }));
     expect(rendered.getByRole("button", { name: "撤销" })).toBeDisabled();
     expect(rendered.getByRole("button", { name: "重做" })).not.toBeDisabled();
+  });
+
+  it("numbers every click in sequence with a solid badge", async () => {
+    const api = mockApi();
+    const rendered = render(ScreenshotTool, { api });
+    const stage = rendered.getByTestId("screenshot-tool");
+    await waitFor(() => expect(api.getFrame).toHaveBeenCalledWith("session-1"));
+
+    await fireEvent.pointerDown(stage, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
+    await fireEvent.pointerMove(stage, { pointerId: 1, clientX: 500, clientY: 400 });
+    await fireEvent.pointerUp(stage, { pointerId: 1, clientX: 500, clientY: 400 });
+
+    await fireEvent.click(rendered.getByRole("button", { name: "标序号" }));
+    await fireEvent.pointerDown(stage, { button: 0, pointerId: 2, clientX: 160, clientY: 160 });
+    await fireEvent.pointerUp(stage, { pointerId: 2, clientX: 160, clientY: 160 });
+    await fireEvent.pointerDown(stage, { button: 0, pointerId: 3, clientX: 260, clientY: 260 });
+    await fireEvent.pointerUp(stage, { pointerId: 3, clientX: 260, clientY: 260 });
+
+    await waitFor(() => {
+      const labels = canvasContexts.flatMap((context) => vi.mocked(context.fillText).mock.calls.map((call) => call[0]));
+      expect(labels).toContain("1");
+      expect(labels).toContain("2");
+    });
+    expect(rendered.getByRole("button", { name: "撤销" })).not.toBeDisabled();
   });
 
   it("leaves a permanent frame read in a retryable error state and closes the pending session", async () => {

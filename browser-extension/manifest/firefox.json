@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "飞花 - PetalDesk 浏览器增强",
   "version": "0.8.9",
-  "description": "飞花 Firefox 浏览器增强，支持长截图、用户触发的密码填充、登录保存提示与关联 TOTP 填充。",
+  "description": "飞花浏览器增强，支持长截图、用户触发的密码填充、登录保存提示、关联 TOTP 填充与通行密钥。",
   "homepage_url": "https://starsliao.github.io/PetalDesk/",
   "icons": {
     "16": "assets/icons/petaldesk-16.png",
@@ -47,6 +47,27 @@
       ],
       "run_at": "document_idle",
       "all_frames": true
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content/passkey-bridge.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "shared/webauthn-hook.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false,
+      "world": "MAIN"
     }
   ],
   "browser_specific_settings": {
@@ -54,7 +75,10 @@
       "id": "petaldesk-capture@petaldesk.app",
       "strict_min_version": "142.0",
       "data_collection_permissions": {
-        "required": ["websiteActivity", "authenticationInfo"]
+        "required": [
+          "websiteActivity",
+          "authenticationInfo"
+        ]
       }
     }
   }
