@@ -110,4 +110,4 @@ npm --prefix browser-extension run package:extensions
 
 当前版本页面：
 
-<https://github.com/starsliao/PetalDesk/releases/tag/v0.8.5>
+<https://github.com/starsliao/PetalDesk/releases/tag/v0.8.10>

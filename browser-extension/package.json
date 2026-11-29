@@ -1,6 +1,6 @@
 {
   "name": "@petaldesk/browser-extension",
-  "version": "0.8.9",
+  "version": "0.8.10",
   "private": true,
   "description": "飞花 - PetalDesk browser enhancement for Chrome, Edge, and Firefox: long capture, password fill, TOTP, and passkeys",
   "scripts": {

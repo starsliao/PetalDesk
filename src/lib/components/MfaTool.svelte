@@ -29,6 +29,9 @@
     X,
   } from "@lucide/svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
+  import MfaIcon from "./MfaIcon.svelte";
+  import MfaLogoPicker from "./MfaLogoPicker.svelte";
+  import { emojiInputValue, normalizeMfaIcon } from "../mfa-icons";
   import { formatShortcut } from "$lib/shortcuts";
   import {
     formatOtpCode,
@@ -212,10 +215,7 @@
   }
 
   function selectedEmoji(value: string): string {
-    const trimmed = value.trim();
-    if (!trimmed) return "🔐";
-    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-    return segmenter.segment(trimmed)[Symbol.iterator]().next().value?.segment || "🔐";
+    return normalizeMfaIcon(value);
   }
 
   function setImportEmoji(value: string): void {
@@ -1511,7 +1511,7 @@
             >
               <GripVertical size={17} strokeWidth={2.1} aria-hidden="true" />
             </button>
-            <div class="account-icon" aria-hidden="true">{entry.iconEmoji || "🔐"}</div>
+            <div class="account-icon" aria-hidden="true"><MfaIcon value={entry.iconEmoji} /></div>
             <div class="account-main">
               <div class="account-heading">
                 <strong>{entry.name}</strong>
@@ -1654,7 +1654,7 @@
             <div class="trash-list" aria-label="已删除的 MFA 账户">
               {#each trashEntries as entry (entry.id)}
                 <article class="trash-entry">
-                  <div class="trash-entry-icon" aria-hidden="true">{entry.iconEmoji || "🔐"}</div>
+                  <div class="trash-entry-icon" aria-hidden="true"><MfaIcon value={entry.iconEmoji} /></div>
                   <div class="trash-entry-main">
                     <strong>{entry.name}</strong>
                     <span title={metadata(entry)}>{metadata(entry)}</span>
@@ -1829,7 +1829,7 @@
               <span>密钥、链接和二维码都能生成此账户的验证码，请仅在可信设备上使用。</span>
             </div>
             <div class="export-account">
-              <span class="preview-icon" aria-hidden="true">{exportResult.iconEmoji || "🔐"}</span>
+              <span class="preview-icon" aria-hidden="true"><MfaIcon value={exportResult.iconEmoji} /></span>
               <div>
                 <strong>{exportResult.name}</strong>
                 <span>{metadata(exportResult)}</span>
@@ -1951,7 +1951,7 @@
               <div class="method-hero">
                 <div class="hero-icon"><ScanLine size={30} aria-hidden="true" /></div>
                 <strong>扫描屏幕上的二维码</strong>
-                <p>飞花会暂时隐藏此窗口，只扫描鼠标所在显示器。截图不会保存到磁盘。</p>
+                <p>飞花会暂时隐藏此窗口，扫描屏幕上的二维码（Windows 会扫描全部显示器）。截图不会保存到磁盘。</p>
                 <button class="primary-button" type="button" disabled={importBusy} onclick={() => void scanScreen()}>
                   {#if importBusy}<LoaderCircle class="spinner" size={16} aria-hidden="true" />{:else}<ScanLine size={16} aria-hidden="true" />{/if}
                   开始扫描
@@ -2006,12 +2006,13 @@
                 <label class="field"><span>周期（秒）</span><input bind:value={manualPeriod} type="number" min="1" max="3600" step="1" /></label>
               </div>
               <div class="emoji-section compact-emoji">
+                <MfaLogoPicker value={importEmoji} onselect={setImportEmoji} disabled={importBusy} />
                 <span>图标</span>
                 <div class="emoji-row">
                   {#each emojiGroups[0].values as emoji}
                     <button type="button" class:selected={importEmoji === emoji} aria-label={`使用 ${emoji} 图标`} onclick={() => setImportEmoji(emoji)}>{emoji}</button>
                   {/each}
-                  <label class="custom-emoji"><span class="visually-hidden">自定义 Emoji</span><input value={importEmoji} maxlength="8" aria-label="自定义 Emoji" oninput={(event) => setImportEmoji((event.currentTarget as HTMLInputElement).value)} /></label>
+                  <label class="custom-emoji"><span class="visually-hidden">自定义 Emoji</span><input value={emojiInputValue(importEmoji)} maxlength="8" aria-label="自定义 Emoji" oninput={(event) => setImportEmoji((event.currentTarget as HTMLInputElement).value)} /></label>
                 </div>
               </div>
               <div class="panel-actions">
@@ -2042,7 +2043,7 @@
                       aria-label={`编辑 ${preview.name || "未命名账户"} 的识别信息`}
                       onclick={() => (selectedSessionId = preview.sessionId)}
                     >
-                      <span class="preview-icon">{preview.iconEmoji || "🔐"}</span>
+                      <span class="preview-icon"><MfaIcon value={preview.iconEmoji} /></span>
                       <span class="preview-main"><strong>{preview.name}</strong><span>{metadata(preview)}</span><small>{preview.algorithm.toUpperCase()} · {preview.digits} 位 · {preview.period} 秒</small></span>
                       {#if selectedSessionId === preview.sessionId}<Pencil size={16} aria-label="正在编辑" />{:else}<Check size={17} aria-label="将导入" />{/if}
                     </button>
@@ -2054,7 +2055,7 @@
                 {#each previews as preview (preview.sessionId)}
                   <label class:selected={selectedSessionId === preview.sessionId} class="preview-card">
                     <input type="radio" name="mfa-preview" value={preview.sessionId} bind:group={selectedSessionId} />
-                    <span class="preview-icon">{preview.iconEmoji || "🔐"}</span>
+                    <span class="preview-icon"><MfaIcon value={preview.iconEmoji} /></span>
                     <span class="preview-main"><strong>{preview.name}</strong><span>{metadata(preview)}</span><small>{preview.algorithm.toUpperCase()} · {preview.digits} 位 · {preview.period} 秒</small></span>
                     {#if selectedSessionId === preview.sessionId}<Check size={18} aria-label="已选择" />{/if}
                   </label>
@@ -2065,7 +2066,7 @@
               <section class="preview-editor" aria-label="编辑识别信息">
                 <div class="preview-editor-heading">
                   <div><strong>编辑识别信息</strong><span>只修改显示信息，不会改变二维码中的验证码参数</span></div>
-                  <span class="preview-editor-icon" aria-hidden="true">{selectedPreview.iconEmoji || "🔐"}</span>
+                  <span class="preview-editor-icon" aria-hidden="true"><MfaIcon value={selectedPreview.iconEmoji} /></span>
                 </div>
                 <div class="preview-editor-grid">
                   <label class="field">
@@ -2105,13 +2106,18 @@
                   </label>
                 </div>
                 <div class="emoji-section preview-emoji-section">
+                  <MfaLogoPicker
+                    value={selectedPreview.iconEmoji}
+                    onselect={(icon) => setPreviewEmoji(selectedPreview.sessionId, icon)}
+                    disabled={importBusy}
+                  />
                   <span>选择图标</span>
                   {#each emojiGroups as group}
                     <div class="emoji-group"><small>{group.label}</small><div class="emoji-row">
                       {#each group.values as emoji}<button type="button" disabled={importBusy} class:selected={selectedPreview.iconEmoji === emoji} aria-label={`识别结果使用 ${emoji} 图标`} onclick={() => setPreviewEmoji(selectedPreview.sessionId, emoji)}>{emoji}</button>{/each}
                     </div></div>
                   {/each}
-                  <label class="custom-emoji wide"><span>自定义 Emoji</span><input value={selectedPreview.iconEmoji || "🔐"} maxlength="8" disabled={importBusy} aria-label="识别结果自定义 Emoji" oninput={(event) => setPreviewEmoji(selectedPreview.sessionId, (event.currentTarget as HTMLInputElement).value)} /></label>
+                  <label class="custom-emoji wide"><span>自定义 Emoji</span><input value={emojiInputValue(selectedPreview.iconEmoji)} maxlength="8" disabled={importBusy} aria-label="识别结果自定义 Emoji" oninput={(event) => setPreviewEmoji(selectedPreview.sessionId, (event.currentTarget as HTMLInputElement).value)} /></label>
                 </div>
                 <dl class="preview-readonly" aria-label="二维码验证码参数">
                   <div><dt>算法</dt><dd>{selectedPreview.algorithm.toUpperCase()}</dd></div>
@@ -2162,9 +2168,11 @@
             <label class="field"><span>账户名称</span><input bind:this={editNameInput} bind:value={editName} maxlength="100" required /></label>
             <label class="field"><span>服务商</span><input bind:value={editIssuer} maxlength="100" /></label>
             <label class="field"><span>账号</span><input bind:value={editAccount} maxlength="160" /></label>
-            <div class="emoji-section"><span>选择图标</span>
+            <div class="emoji-section">
+              <MfaLogoPicker value={editEmoji} onselect={setEditEmoji} disabled={editBusy} />
+              <span>选择图标</span>
               {#each emojiGroups as group}<div class="emoji-group"><small>{group.label}</small><div class="emoji-row">{#each group.values as emoji}<button type="button" class:selected={editEmoji === emoji} aria-label={`使用 ${emoji} 图标`} onclick={() => setEditEmoji(emoji)}>{emoji}</button>{/each}</div></div>{/each}
-              <label class="custom-emoji wide"><span>自定义 Emoji</span><input value={editEmoji} maxlength="8" aria-label="编辑自定义 Emoji" oninput={(event) => setEditEmoji((event.currentTarget as HTMLInputElement).value)} /></label>
+              <label class="custom-emoji wide"><span>自定义 Emoji</span><input value={emojiInputValue(editEmoji)} maxlength="8" aria-label="编辑自定义 Emoji" oninput={(event) => setEditEmoji((event.currentTarget as HTMLInputElement).value)} /></label>
             </div>
           </div>
           <div class="modal-actions"><button class="secondary-button" type="button" disabled={editBusy} onclick={closeEdit}>取消</button><button class="primary-button" type="submit" disabled={editBusy || !editName.trim()}>{#if editBusy}<LoaderCircle class="spinner" size={15} aria-hidden="true" />{:else}<Check size={15} aria-hidden="true" />{/if}保存修改</button></div>
@@ -2230,7 +2238,7 @@
   .info-banner { color: #503775; background: #f0eafb; border: 1px solid #d8c9f0; }
   .warning-banner { color: #76520b; background: #fff8df; border: 1px solid #ead69a; }
   .account-list { display: grid; gap: 8px; }
-  .account-card { position: relative; display: grid; min-height: 88px; padding: 11px 12px 11px 6px; grid-template-columns: 24px 48px minmax(0, 1fr) 42px; align-items: center; gap: 9px; background: #fff; border: 1px solid #d8d8d8; border-radius: 8px; box-shadow: 0 1px 4px rgb(0 0 0 / 4%); cursor: default; transition: border-color 120ms ease, box-shadow 120ms ease, transform 120ms ease, opacity 120ms ease; }
+  .account-card { position: relative; display: grid; min-height: 88px; padding: 11px 12px 11px 6px; grid-template-columns: 24px 54px minmax(0, 1fr) 42px; align-items: center; gap: 9px; background: #fff; border: 1px solid #d8d8d8; border-radius: 8px; box-shadow: 0 1px 4px rgb(0 0 0 / 4%); cursor: default; transition: border-color 120ms ease, box-shadow 120ms ease, transform 120ms ease, opacity 120ms ease; }
   .account-card:hover { border-color: #c5b7dc; box-shadow: 0 3px 10px rgb(58 37 93 / 8%); }
   .account-card:focus-visible { border-color: #8f72bc; outline: 2px solid rgb(104 69 173 / 24%); outline-offset: 1px; }
   .account-card.revealed { border-color: #baa5dc; background: linear-gradient(100deg, #fff 0%, #fcfaff 100%); }
@@ -2244,7 +2252,7 @@
   .reorder-handle:focus-visible { box-shadow: 0 0 0 2px rgb(104 69 173 / 23%); }
   .reorder-handle:active { cursor: grabbing; }
   .reorder-handle:disabled { color: #b9b5bd; background: transparent; cursor: not-allowed; opacity: .58; }
-  .account-icon { display: grid; width: 46px; height: 46px; place-items: center; font-size: 24px; line-height: 1; background: #f0ecf7; border: 1px solid #ded4ed; border-radius: 50%; user-select: none; }
+  .account-icon { --mfa-logo-size: 76%; --mfa-logo-wide-size: 88%; display: grid; width: 52px; height: 52px; place-items: center; font-size: 28px; line-height: 1; background: #f0ecf7; border: 1px solid #ded4ed; border-radius: 50%; user-select: none; }
   .account-main { display: grid; min-width: 0; gap: 2px; }
   .account-heading { min-width: 0; gap: 7px; }
   .account-heading strong { min-width: 0; overflow: hidden; color: #28252d; font-size: 13.5px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
@@ -2333,7 +2341,7 @@
   .export-warning { display: flex; padding: 9px 10px; align-items: flex-start; gap: 8px; color: #794b08; font-size: 10.5px; line-height: 1.45; background: #fff8df; border: 1px solid #ead69a; border-radius: 6px; }
   .export-result-modal .export-warning { grid-area: warning; }
   .export-warning :global(svg) { flex: 0 0 auto; margin-top: 1px; }
-  .export-account { display: grid; padding: 9px 10px; grid-template-columns: 38px minmax(0, 1fr); align-items: center; gap: 10px; background: #f2edf8; border: 1px solid #ddd2e9; border-radius: 7px; }
+  .export-account { display: grid; padding: 9px 10px; grid-template-columns: 42px minmax(0, 1fr); align-items: center; gap: 10px; background: #f2edf8; border: 1px solid #ddd2e9; border-radius: 7px; }
   .export-result-modal .export-account { grid-area: account; }
   .export-account > div { display: grid; min-width: 0; gap: 2px; }
   .export-account strong, .export-account span, .export-account small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2363,8 +2371,8 @@
   .trash-empty { display: flex; min-height: 260px; align-items: center; justify-content: center; flex-direction: column; gap: 8px; color: #88818d; font-size: 11px; }
   .trash-empty strong { color: #514a56; font-size: 12.5px; }
   .trash-list { display: grid; gap: 7px; }
-  .trash-entry { display: grid; min-height: 66px; padding: 8px 8px 8px 10px; grid-template-columns: 38px minmax(0, 1fr) auto; align-items: center; gap: 9px; background: #fff; border: 1px solid #dad7dc; border-radius: 7px; }
-  .trash-entry-icon { display: grid; width: 36px; height: 36px; place-items: center; font-size: 19px; background: #f0ecf5; border-radius: 50%; }
+  .trash-entry { display: grid; min-height: 66px; padding: 8px 8px 8px 10px; grid-template-columns: 42px minmax(0, 1fr) auto; align-items: center; gap: 9px; background: #fff; border: 1px solid #dad7dc; border-radius: 7px; }
+  .trash-entry-icon { --mfa-logo-size: 72%; --mfa-logo-wide-size: 84%; display: grid; width: 40px; height: 40px; place-items: center; font-size: 21px; background: #f0ecf5; border-radius: 50%; }
   .trash-entry-main { display: grid; min-width: 0; gap: 1px; }
   .trash-entry-main strong, .trash-entry-main span, .trash-entry-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .trash-entry-main strong { color: #302c34; font-size: 12px; }
@@ -2403,13 +2411,13 @@
   .text-button:hover { background: #eee7f7; }
   .preview-list { display: grid; max-height: 164px; padding: 0; margin: 0; gap: 6px; overflow: auto; list-style: none; }
   .preview-list > li { min-width: 0; }
-  .preview-card { display: grid; width: 100%; min-height: 64px; padding: 8px 10px; grid-template-columns: auto 38px minmax(0, 1fr) 20px; align-items: center; gap: 9px; color: inherit; font: inherit; text-align: left; background: #fff; border: 1px solid #d8d5da; border-radius: 7px; cursor: pointer; }
-  .preview-card.bulk-preview-card { grid-template-columns: 38px minmax(0, 1fr) 20px; }
+  .preview-card { display: grid; width: 100%; min-height: 64px; padding: 8px 10px; grid-template-columns: auto 42px minmax(0, 1fr) 20px; align-items: center; gap: 9px; color: inherit; font: inherit; text-align: left; background: #fff; border: 1px solid #d8d5da; border-radius: 7px; cursor: pointer; }
+  .preview-card.bulk-preview-card { grid-template-columns: 42px minmax(0, 1fr) 20px; }
   .bulk-preview-card > :global(svg) { color: #5d3c91; }
   .preview-card.selected { background: #f8f4fc; border-color: #9d81c1; box-shadow: 0 0 0 1px rgb(112 73 170 / 10%); }
   .preview-card:focus-visible { border-color: #8f72bc; outline: 2px solid rgb(104 69 173 / 22%); outline-offset: 1px; }
   .preview-card input { accent-color: #6845ad; }
-  .preview-icon { display: grid; width: 36px; height: 36px; place-items: center; font-size: 20px; background: #eee9f4; border-radius: 50%; }
+  .preview-icon { --mfa-logo-size: 72%; --mfa-logo-wide-size: 84%; display: grid; width: 40px; height: 40px; place-items: center; font-size: 22px; background: #eee9f4; border-radius: 50%; }
   .preview-main { display: grid; min-width: 0; gap: 1px; }
   .preview-main strong, .preview-main span, .preview-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .preview-main strong { color: #302c34; font-size: 12.5px; }
@@ -2420,7 +2428,7 @@
   .preview-editor-heading > div { display: grid; min-width: 0; gap: 2px; }
   .preview-editor-heading strong { color: #41354c; font-size: 11.5px; }
   .preview-editor-heading span { color: #7c7185; font-size: 9.5px; line-height: 1.4; }
-  .preview-editor-icon { display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; font-size: 18px !important; background: #fff; border: 1px solid #ddd3e7; border-radius: 50%; }
+  .preview-editor-icon { --mfa-logo-size: 72%; --mfa-logo-wide-size: 84%; display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; font-size: 20px !important; background: #fff; border: 1px solid #ddd3e7; border-radius: 50%; }
   .preview-editor-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .preview-emoji-section { padding: 9px; margin-top: 0; }
   .preview-readonly { display: grid; padding: 7px 9px; margin: 0; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; color: #746c7a; font-size: 9.5px; background: #fff; border: 1px solid #e1dce5; border-radius: 6px; }
@@ -2455,9 +2463,9 @@
     .brand h1 { display: none; }
     .search-box { width: auto; flex: 1 1 auto; }
     main { padding: 10px; }
-    .account-card { padding: 9px 8px 9px 4px; grid-template-columns: 22px 42px minmax(0, 1fr) 38px; gap: 7px; }
+    .account-card { padding: 9px 8px 9px 4px; grid-template-columns: 22px 46px minmax(0, 1fr) 38px; gap: 7px; }
     .reorder-handle { width: 22px; }
-    .account-icon { width: 40px; height: 40px; font-size: 21px; }
+    .account-icon { width: 46px; height: 46px; font-size: 25px; }
     .otp-code { font-size: 20px; }
     .modal-backdrop { padding: 7px; }
     .method-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -888,6 +888,46 @@ describe("MfaTool", () => {
     expect(api.copy).toHaveBeenCalledWith("one-entry");
   });
 
+  it("selects a built-in service logo while editing and shows it in the account list", async () => {
+    const api = mockApi();
+    const rendered = render(MfaTool, { api });
+    const card = await rendered.findByLabelText("GitHub，双击复制验证码");
+
+    await fireEvent.contextMenu(card, { clientX: 30, clientY: 30 });
+    await fireEvent.click(rendered.getByRole("menuitem", { name: "编辑" }));
+    const logoButton = rendered.getByRole("button", { name: "使用 阿里云 图标" });
+    await fireEvent.click(logoButton);
+    expect(logoButton).toHaveAttribute("aria-pressed", "true");
+    expect(rendered.getByLabelText("编辑自定义 Emoji")).toHaveValue("");
+
+    await fireEvent.click(rendered.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(api.update).toHaveBeenCalledWith(expect.objectContaining({ iconEmoji: "logo:aliyun" })));
+    const logo = rendered.container.querySelector(".account-icon img");
+    expect(logo).toHaveAttribute("src", "/logos/aliyun.svg");
+    expect(logo).toHaveAttribute("alt", "");
+  });
+
+  it("applies a built-in service logo to a URI import preview", async () => {
+    const api = mockApi([]);
+    const uriPreview = preview({ name: "GitHub" });
+    (api.previewUri as ReturnType<typeof vi.fn>).mockResolvedValue([uriPreview]);
+    const rendered = render(MfaTool, { api });
+    await rendered.findByText("还没有验证码");
+
+    await fireEvent.click(rendered.getByRole("button", { name: "新增 MFA 账户" }));
+    await fireEvent.click(rendered.getByRole("tab", { name: "粘贴链接" }));
+    const uri = "otpauth://totp/GitHub?secret=TEST&issuer=GitHub";
+    await fireEvent.input(rendered.getByLabelText("验证器链接（一行一个）"), { target: { value: uri } });
+    await fireEvent.click(rendered.getByRole("button", { name: "识别链接" }));
+    await rendered.findByText("确认识别结果");
+
+    await fireEvent.click(rendered.getByRole("button", { name: "使用 GitHub 图标" }));
+    await fireEvent.click(rendered.getByRole("button", { name: "添加并复制验证码" }));
+    await waitFor(() => expect(api.commitImport).toHaveBeenCalledWith(expect.objectContaining({
+      iconEmoji: "logo:github",
+    })));
+  });
+
   it("clears a manually entered secret immediately after creating an import preview", async () => {
     const api = mockApi([]);
     const rendered = render(MfaTool, { api });

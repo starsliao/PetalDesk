@@ -33,6 +33,8 @@ use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use totp_rs::{Algorithm as TotpAlgorithm, TOTP};
 use uuid::Uuid;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{POINT, RECT};
 use zeroize::{Zeroize, Zeroizing};
 
 const MFA_DIR: &str = "mfa";
@@ -114,7 +116,10 @@ fn invalid_recovery_password_error() -> AppError {
 }
 
 fn generic_qr_error() -> AppError {
-    AppError::new("mfa_qr_invalid", "没有识别到有效的标准 TOTP 二维码。")
+    AppError::new(
+        "mfa_qr_invalid",
+        "没有识别到有效的标准 TOTP 二维码。请确认二维码完整、清晰且未被遮挡，再重新扫描。",
+    )
 }
 
 fn mfa_session_closed_error() -> AppError {
@@ -3487,11 +3492,32 @@ fn restore_entry_metadata(entry: &mut StoredEntry, metadata: StoredEntryMetadata
 
 fn normalize_icon(value: &str) -> String {
     let value = value.trim();
-    if value.is_empty() || value.chars().count() > 8 || value.chars().any(char::is_control) {
+    if value.is_empty() || value.chars().any(char::is_control) {
+        "🔐".to_string()
+    } else if value.starts_with("logo:") {
+        if is_logo_icon(value) {
+            value.to_string()
+        } else {
+            "🔐".to_string()
+        }
+    } else if value.chars().count() > 8 {
         "🔐".to_string()
     } else {
         value.to_string()
     }
+}
+
+/// Built-in service logos are stored as `logo:<id>` in the same icon field as
+/// emoji so existing vaults keep working. The id is restricted to a small URL
+/// safe alphabet; the frontend only resolves ids from its own logo registry.
+fn is_logo_icon(value: &str) -> bool {
+    value.strip_prefix("logo:").is_some_and(|id| {
+        !id.is_empty()
+            && id.len() <= 24
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    })
 }
 
 fn percent_decode(value: &str) -> Option<String> {
@@ -4200,6 +4226,182 @@ fn clear_matching_lease(lease: &Arc<Mutex<Option<ClipboardLease>>>, sequence: u3
     }
 }
 
+const MAX_QR_PAYLOAD_BYTES: usize = 16_384;
+// Browsers lay a QR image out at a fractional CSS size and resample it with a
+// smooth filter, so module edges reach the decoder as gradients instead of
+// steps.  A 3x3 unsharp mask restores enough edge contrast to binarise them.
+const QR_UNSHARP_AMOUNT: f32 = 3.0;
+// `quircs` keeps at most 32 finder-pattern candidates per image, so a busy
+// desktop can exhaust that budget before the scan reaches the code.  Large
+// frames are therefore retried as overlapping tiles: with a 50% overlap any
+// code at most half a tile wide is guaranteed to sit inside one tile.
+const QR_TILE_PIXELS: u32 = 640;
+// Upscaling only pays off for small frames such as a pasted or uploaded
+// screenshot, where the code may be just a couple of pixels per module.
+const QR_UPSCALE_MAX_PIXELS: usize = 1_000_000;
+const QR_UPSCALE_FACTORS: [f32; 2] = [2.0, 3.0];
+
+fn qr_invert(gray: &[u8]) -> Vec<u8> {
+    gray.iter().map(|value| 255 - *value).collect()
+}
+
+/// Three-by-three box blur, kept separable so a full-screen frame stays cheap.
+fn qr_box_blur3(gray: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let (width, height) = (width as usize, height as usize);
+    // A row sum tops out at 3 * 255, so u16 keeps the scratch buffer at a
+    // quarter of the pixel count in bytes on a 4K frame.
+    let mut rows = vec![0u16; width * height];
+    for y in 0..height {
+        let row = y * width;
+        for x in 0..width {
+            let mut sum = u32::from(gray[row + x]);
+            if x > 0 {
+                sum += u32::from(gray[row + x - 1]);
+            }
+            if x + 1 < width {
+                sum += u32::from(gray[row + x + 1]);
+            }
+            rows[row + x] = sum as u16;
+        }
+    }
+    let horizontal_count = |x: usize| 1 + usize::from(x > 0) + usize::from(x + 1 < width);
+    let vertical_count = |y: usize| 1 + usize::from(y > 0) + usize::from(y + 1 < height);
+    let mut blurred = vec![0u8; width * height];
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = u32::from(rows[y * width + x]);
+            if y > 0 {
+                sum += u32::from(rows[(y - 1) * width + x]);
+            }
+            if y + 1 < height {
+                sum += u32::from(rows[(y + 1) * width + x]);
+            }
+            blurred[y * width + x] = (sum / (horizontal_count(x) * vertical_count(y)) as u32) as u8;
+        }
+    }
+    blurred
+}
+
+fn qr_unsharp(gray: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let blurred = qr_box_blur3(gray, width, height);
+    gray.iter()
+        .zip(blurred.iter())
+        .map(|(value, base)| {
+            let difference = f32::from(*value) - f32::from(*base);
+            (f32::from(*value) + difference * QR_UNSHARP_AMOUNT)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        })
+        .collect()
+}
+
+fn qr_resize(gray: &[u8], width: u32, height: u32, factor: f32) -> Option<(u32, u32, Vec<u8>)> {
+    let scale = |value: u32| -> Option<u32> {
+        let scaled = (f64::from(value) * f64::from(factor)).round();
+        u32::try_from(scaled as u64).ok().map(|value| value.max(1))
+    };
+    let target_width = scale(width)?;
+    let target_height = scale(height)?;
+    let pixels = (target_width as usize).checked_mul(target_height as usize)?;
+    if pixels > MAX_IMAGE_ALLOC as usize {
+        return None;
+    }
+    let source =
+        image::ImageBuffer::<image::Luma<u8>, Vec<u8>>::from_raw(width, height, gray.to_vec())?;
+    let resized = image::imageops::resize(
+        &source,
+        target_width,
+        target_height,
+        image::imageops::FilterType::Triangle,
+    );
+    Some((target_width, target_height, resized.into_raw()))
+}
+
+fn qr_tile_grid(width: u32, height: u32) -> Option<(u32, u32)> {
+    if width <= QR_TILE_PIXELS && height <= QR_TILE_PIXELS {
+        return None;
+    }
+    Some((QR_TILE_PIXELS, QR_TILE_PIXELS / 2))
+}
+
+fn collect_qr_payloads(
+    width: u32,
+    height: u32,
+    gray: &[u8],
+    payloads: &mut Vec<Vec<u8>>,
+    seen: &mut HashSet<Vec<u8>>,
+) {
+    let mut decoder = Quirc::default();
+    for code in decoder.identify(width as usize, height as usize, gray) {
+        let Ok(code) = code else {
+            continue;
+        };
+        let Ok(decoded) = code.decode() else {
+            continue;
+        };
+        if decoded.payload.len() > MAX_QR_PAYLOAD_BYTES {
+            continue;
+        }
+        if seen.insert(decoded.payload.clone()) {
+            payloads.push(decoded.payload);
+        }
+    }
+}
+
+fn decode_qr_tiles(
+    width: u32,
+    height: u32,
+    gray: &[u8],
+    payloads: &mut Vec<Vec<u8>>,
+    seen: &mut HashSet<Vec<u8>>,
+) {
+    let Some((tile, step)) = qr_tile_grid(width, height) else {
+        return;
+    };
+    let mut top = 0;
+    'rows: loop {
+        let mut left = 0;
+        loop {
+            let tile_width = tile.min(width - left);
+            let tile_height = tile.min(height - top);
+            let mut frame = Vec::with_capacity((tile_width * tile_height) as usize);
+            for row in 0..tile_height {
+                let start = ((top + row) * width + left) as usize;
+                frame.extend_from_slice(&gray[start..start + tile_width as usize]);
+            }
+            let frame = Zeroizing::new(frame);
+            collect_qr_payloads(tile_width, tile_height, &frame, payloads, seen);
+            if payloads.is_empty() {
+                let sharpened = Zeroizing::new(qr_unsharp(&frame, tile_width, tile_height));
+                collect_qr_payloads(tile_width, tile_height, &sharpened, payloads, seen);
+                if payloads.is_empty() {
+                    let inverted = Zeroizing::new(qr_invert(&sharpened));
+                    collect_qr_payloads(tile_width, tile_height, &inverted, payloads, seen);
+                }
+            }
+            if !payloads.is_empty() {
+                break 'rows;
+            }
+            if left + tile >= width {
+                break;
+            }
+            left += step;
+        }
+        if top + tile >= height {
+            break;
+        }
+        top += step;
+    }
+}
+
+/// Decodes every QR payload in an 8-bit greyscale frame.
+///
+/// A single pass over the captured pixels is not enough in practice.  Codes
+/// rendered by a browser are resampled with a smooth filter and arrive as
+/// gradients, dark-mode pages show them inverted, and a full desktop frame is
+/// many times larger than the code inside it.  Cheap passes run first and the
+/// chain stops as soon as a payload is found, so the common case still costs
+/// one decode.
 fn decode_qr_payloads(width: u32, height: u32, gray: &[u8]) -> AppResult<Vec<Vec<u8>>> {
     let expected = (width as usize)
         .checked_mul(height as usize)
@@ -4207,64 +4409,145 @@ fn decode_qr_payloads(width: u32, height: u32, gray: &[u8]) -> AppResult<Vec<Vec
     if width == 0 || height == 0 || expected != gray.len() || expected > MAX_IMAGE_ALLOC as usize {
         return Err(generic_qr_error());
     }
-    let mut decoder = Quirc::default();
-    let codes = decoder.identify(width as usize, height as usize, gray);
-    let mut payloads = Vec::new();
-    for code in codes {
-        let Ok(code) = code else {
-            continue;
-        };
-        let Ok(decoded) = code.decode() else {
-            continue;
-        };
-        if decoded.payload.len() <= 16_384 {
-            payloads.push(decoded.payload);
+    let mut payloads: Vec<Vec<u8>> = Vec::new();
+    let mut seen = HashSet::new();
+
+    // 1. The frame exactly as captured.
+    collect_qr_payloads(width, height, gray, &mut payloads, &mut seen);
+
+    // 2. Dark-mode pages frequently render the code light-on-dark, which the
+    //    decoder only accepts after inversion.
+    if payloads.is_empty() {
+        let inverted = Zeroizing::new(qr_invert(gray));
+        collect_qr_payloads(width, height, &inverted, &mut payloads, &mut seen);
+    }
+
+    // 3. Sharpen resampled module edges back into steps.
+    if payloads.is_empty() {
+        let sharpened = Zeroizing::new(qr_unsharp(gray, width, height));
+        collect_qr_payloads(width, height, &sharpened, &mut payloads, &mut seen);
+        if payloads.is_empty() {
+            let inverted = Zeroizing::new(qr_invert(&sharpened));
+            collect_qr_payloads(width, height, &inverted, &mut payloads, &mut seen);
         }
     }
+
+    // 4. Scan overlapping tiles so unrelated desktop content cannot use up the
+    //    finder-pattern budget before the real code is reached.
+    if payloads.is_empty() {
+        decode_qr_tiles(width, height, gray, &mut payloads, &mut seen);
+    }
+
+    // 5. Small frames may hold only a couple of pixels per module.
+    if payloads.is_empty() && expected <= QR_UPSCALE_MAX_PIXELS {
+        for factor in QR_UPSCALE_FACTORS {
+            let Some((target_width, target_height, resized)) =
+                qr_resize(gray, width, height, factor)
+            else {
+                continue;
+            };
+            let resized = Zeroizing::new(resized);
+            collect_qr_payloads(
+                target_width,
+                target_height,
+                &resized,
+                &mut payloads,
+                &mut seen,
+            );
+            if payloads.is_empty() {
+                let sharpened = Zeroizing::new(qr_unsharp(&resized, target_width, target_height));
+                collect_qr_payloads(
+                    target_width,
+                    target_height,
+                    &sharpened,
+                    &mut payloads,
+                    &mut seen,
+                );
+                if payloads.is_empty() {
+                    let inverted = Zeroizing::new(qr_invert(&sharpened));
+                    collect_qr_payloads(
+                        target_width,
+                        target_height,
+                        &inverted,
+                        &mut payloads,
+                        &mut seen,
+                    );
+                }
+            }
+            if !payloads.is_empty() {
+                break;
+            }
+        }
+    }
+
     Ok(payloads)
 }
 
+const MAX_MFA_CAPTURE_PIXELS: usize = 40_000_000;
+
+struct MfaMonitorFrame {
+    width: u32,
+    height: u32,
+    gray: Vec<u8>,
+}
+
 #[cfg(windows)]
-fn capture_mfa_monitor_luma(_app: &AppHandle) -> AppResult<(u32, u32, Vec<u8>)> {
+fn mfa_monitor_rects() -> AppResult<Vec<RECT>> {
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::LPARAM;
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+
+    extern "system" fn collect(_monitor: HMONITOR, _dc: HDC, rect: *mut RECT, data: LPARAM) -> i32 {
+        if rect.is_null() {
+            return 1;
+        }
+        // SAFETY: `data` is the `&mut Vec<RECT>` created below and stays alive
+        // for the whole enumeration.
+        let rects = unsafe { &mut *(data as *mut Vec<RECT>) };
+        rects.push(unsafe { *rect });
+        1
+    }
+
+    let mut rects: Vec<RECT> = Vec::new();
+    let data = &mut rects as *mut Vec<RECT> as LPARAM;
+    let enumerated =
+        unsafe { EnumDisplayMonitors(null_mut::<c_void>(), null(), Some(collect), data) };
+    if enumerated == 0 || rects.is_empty() {
+        return Err(AppError::new("mfa_capture_error", "读取显示器列表失败。"));
+    }
+    Ok(rects)
+}
+
+#[cfg(windows)]
+fn mfa_cursor_position() -> Option<POINT> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let mut cursor = POINT::default();
+    (unsafe { GetCursorPos(&mut cursor) } != 0).then_some(cursor)
+}
+
+#[cfg(windows)]
+fn capture_mfa_monitor_frame(rect: RECT) -> AppResult<MfaMonitorFrame> {
     use std::mem::size_of;
     use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC,
-        GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
-        BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
+        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, SRCCOPY,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
-    let mut cursor = POINT::default();
-    if unsafe { GetCursorPos(&mut cursor) } == 0 {
-        return Err(AppError::new(
-            "mfa_capture_error",
-            "读取鼠标所在显示器失败。",
-        ));
-    }
-    let monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
-    if monitor.is_null() {
-        return Err(AppError::new("mfa_capture_error", "定位显示器失败。"));
-    }
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..MONITORINFO::default()
-    };
-    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
-        return Err(AppError::new("mfa_capture_error", "读取显示器范围失败。"));
-    }
-    let width = u32::try_from(info.rcMonitor.right - info.rcMonitor.left)
+
+    let width = u32::try_from(rect.right - rect.left)
         .ok()
-        .filter(|v| *v > 0)
+        .filter(|value| *value > 0)
         .ok_or_else(generic_qr_error)?;
-    let height = u32::try_from(info.rcMonitor.bottom - info.rcMonitor.top)
+    let height = u32::try_from(rect.bottom - rect.top)
         .ok()
-        .filter(|v| *v > 0)
+        .filter(|value| *value > 0)
         .ok_or_else(generic_qr_error)?;
     let pixels = (width as usize)
         .checked_mul(height as usize)
         .ok_or_else(generic_qr_error)?;
-    if pixels > 40_000_000 {
+    if pixels > MAX_MFA_CAPTURE_PIXELS {
         return Err(AppError::invalid("显示器画面过大，无法进行二维码识别。"));
     }
     let screen = unsafe { GetDC(null_mut()) };
@@ -4347,8 +4630,8 @@ fn capture_mfa_monitor_luma(_app: &AppHandle) -> AppResult<(u32, u32, Vec<u8>)> 
             width as i32,
             height as i32,
             screen.0,
-            info.rcMonitor.left,
-            info.rcMonitor.top,
+            rect.left,
+            rect.top,
             SRCCOPY | CAPTUREBLT,
         )
     } == 0
@@ -4365,16 +4648,52 @@ fn capture_mfa_monitor_luma(_app: &AppHandle) -> AppResult<(u32, u32, Vec<u8>)> 
     }
     bgra.zeroize();
     drop(selected);
-    Ok((width, height, gray))
+    Ok(MfaMonitorFrame {
+        width,
+        height,
+        gray,
+    })
 }
 
+/// Captures every connected display, starting with the one under the cursor so
+/// a code on the active screen is reported before unrelated content elsewhere.
+#[cfg(windows)]
+fn capture_mfa_monitor_frames(_app: &AppHandle) -> AppResult<Vec<MfaMonitorFrame>> {
+    let mut rects = mfa_monitor_rects()?;
+    if let Some(cursor) = mfa_cursor_position() {
+        if let Some(index) = rects.iter().position(|rect| {
+            cursor.x >= rect.left
+                && cursor.x < rect.right
+                && cursor.y >= rect.top
+                && cursor.y < rect.bottom
+        }) {
+            rects.swap(0, index);
+        }
+    }
+    let mut frames = Vec::with_capacity(rects.len());
+    let mut failure = None;
+    for rect in rects {
+        match capture_mfa_monitor_frame(rect) {
+            Ok(frame) => frames.push(frame),
+            // One unusable display must not hide a code on another one.
+            Err(error) => failure = Some(error),
+        }
+    }
+    if frames.is_empty() {
+        return Err(failure.unwrap_or_else(generic_qr_error));
+    }
+    Ok(frames)
+}
+
+/// macOS keeps the existing single-display capture: screen-recording permission
+/// is already wired to the display under the cursor in `screenshot`.
 #[cfg(target_os = "macos")]
-fn capture_mfa_monitor_luma(app: &AppHandle) -> AppResult<(u32, u32, Vec<u8>)> {
+fn capture_mfa_monitor_frames(app: &AppHandle) -> AppResult<Vec<MfaMonitorFrame>> {
     let (bounds, mut rgba) = crate::screenshot::capture_cursor_monitor_rgba(app)?;
     let pixels = (bounds.width as usize)
         .checked_mul(bounds.height as usize)
         .ok_or_else(generic_qr_error)?;
-    if pixels > 40_000_000 || rgba.len() != pixels * 4 {
+    if pixels > MAX_MFA_CAPTURE_PIXELS || rgba.len() != pixels * 4 {
         rgba.zeroize();
         return Err(AppError::invalid(
             "显示器画面过大或像素数据无效，无法进行二维码识别。",
@@ -4388,11 +4707,15 @@ fn capture_mfa_monitor_luma(app: &AppHandle) -> AppResult<(u32, u32, Vec<u8>)> {
         gray.push(y as u8);
     }
     rgba.zeroize();
-    Ok((bounds.width, bounds.height, gray))
+    Ok(vec![MfaMonitorFrame {
+        width: bounds.width,
+        height: bounds.height,
+        gray,
+    }])
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn capture_mfa_monitor_luma(_app: &AppHandle) -> AppResult<(u32, u32, Vec<u8>)> {
+fn capture_mfa_monitor_frames(_app: &AppHandle) -> AppResult<Vec<MfaMonitorFrame>> {
     Err(AppError::new(
         "unsupported_platform",
         "MFA 屏幕扫码仅支持 Windows。",
@@ -4566,16 +4889,41 @@ pub async fn scan_mfa_screen_qr(
             }
             std::thread::sleep(Duration::from_millis(40));
         }
-        let result = match capture_mfa_monitor_luma(&app) {
-            Ok((width, height, mut gray)) => {
-                let result = app.state::<MfaStore>().preview_luma_at_epoch(
-                    width,
-                    height,
-                    &gray,
-                    session_epoch,
-                );
-                gray.zeroize();
-                result
+        let result = match capture_mfa_monitor_frames(&app) {
+            Ok(frames) => {
+                let mut previews = Vec::new();
+                let mut failure: Option<AppError> = None;
+                for mut frame in frames {
+                    match app.state::<MfaStore>().preview_luma_at_epoch(
+                        frame.width,
+                        frame.height,
+                        &frame.gray,
+                        session_epoch,
+                    ) {
+                        Ok(mut found) => previews.append(&mut found),
+                        Err(error) => {
+                            // Keep the most specific failure, for example the
+                            // unsupported Google migration message, instead of
+                            // the generic "no code found" one.
+                            let replace = match &failure {
+                                Some(current) => {
+                                    current.code == "mfa_qr_invalid"
+                                        && error.code != "mfa_qr_invalid"
+                                }
+                                None => true,
+                            };
+                            if replace {
+                                failure = Some(error);
+                            }
+                        }
+                    }
+                    frame.gray.zeroize();
+                }
+                if previews.is_empty() {
+                    Err(failure.unwrap_or_else(generic_qr_error))
+                } else {
+                    Ok(previews)
+                }
             }
             Err(error) => Err(error),
         };
@@ -4932,6 +5280,177 @@ mod tests {
         let payloads = decode_qr_payloads(image.width(), image.height(), image.as_raw()).unwrap();
         assert_eq!(payloads.len(), 1);
         assert_eq!(payloads[0], uri.as_bytes());
+    }
+
+    const SCREEN_QR_URI: &str = "otpauth://totp/PetalDesk%3Ascreen-test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=PetalDesk";
+
+    /// Renders the test account as a QR code, resampling it with a smooth
+    /// filter the way a browser does when it lays the image out at a fractional
+    /// CSS size.  `soften` adds the extra blur of sub-pixel anti-aliasing.
+    fn screen_qr(qr_size: u32, soften: bool) -> image::ImageBuffer<image::Luma<u8>, Vec<u8>> {
+        use image::Luma;
+        use qrcode::QrCode;
+
+        let rendered = QrCode::new(SCREEN_QR_URI.as_bytes())
+            .unwrap()
+            .render::<Luma<u8>>()
+            .min_dimensions(qr_size * 2, qr_size * 2)
+            .build();
+        let scaled = image::imageops::resize(
+            &rendered,
+            qr_size,
+            qr_size,
+            image::imageops::FilterType::Triangle,
+        );
+        if soften {
+            image::imageops::blur(&scaled, 1.2)
+        } else {
+            scaled
+        }
+    }
+
+    fn paste_qr(
+        screen: &mut [u8],
+        width: u32,
+        x0: u32,
+        y0: u32,
+        qr: &image::ImageBuffer<image::Luma<u8>, Vec<u8>>,
+        invert: bool,
+    ) {
+        for y in 0..qr.height() {
+            for x in 0..qr.width() {
+                let value = qr.get_pixel(x, y).0[0];
+                let value = if invert { 255 - value } else { value };
+                screen[((y0 + y) * width + (x0 + x)) as usize] = value;
+            }
+        }
+    }
+
+    /// Composites a QR code into a stand-in browser page on a large frame.
+    fn screen_frame(
+        width: u32,
+        height: u32,
+        qr_size: u32,
+        invert: bool,
+        soften: bool,
+    ) -> (u32, u32, Vec<u8>) {
+        let mut screen = vec![26u8; (width * height) as usize];
+        for y in (height / 8)..(height - height / 8) {
+            for x in (width / 6)..(width - width / 6) {
+                screen[(y * width + x) as usize] = 255;
+            }
+        }
+        // Text-like specks make the page busy enough to matter to a global
+        // threshold, without looking like a finder pattern.
+        let mut state = 0x1234_5678u32;
+        for y in ((height / 8) + 30..(height - height / 8) - 10).step_by(9) {
+            for x in ((width / 6) + 30..(width - width / 6) - 40).step_by(4) {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if state % 3 == 0 {
+                    screen[(y * width + x) as usize] = 40;
+                }
+            }
+        }
+        let qr = screen_qr(qr_size, soften);
+        paste_qr(&mut screen, width, width / 3, height / 3, &qr, invert);
+        (width, height, screen)
+    }
+
+    fn draw_fake_finder_pattern(screen: &mut [u8], width: u32, x0: u32, y0: u32, module: u32) {
+        let span = 7 * module;
+        for y in 0..span {
+            for x in 0..span {
+                let (column, row) = (x / module, y / module);
+                let dark = column == 0
+                    || column == 6
+                    || row == 0
+                    || row == 6
+                    || ((2..=4).contains(&column) && (2..=4).contains(&row));
+                screen[((y0 + y) * width + (x0 + x)) as usize] = if dark { 0 } else { 255 };
+            }
+        }
+    }
+
+    #[test]
+    fn qr_decoder_recognises_resampled_and_inverted_codes() {
+        for (qr_size, invert, soften) in [
+            (160u32, false, true),
+            (120u32, false, true),
+            (240u32, false, true),
+            (160u32, true, false),
+            (240u32, true, true),
+        ] {
+            let (width, height, gray) = screen_frame(960, 540, qr_size, invert, soften);
+            let payloads = decode_qr_payloads(width, height, &gray).unwrap();
+            assert_eq!(
+                payloads,
+                vec![SCREEN_QR_URI.as_bytes().to_vec()],
+                "size={qr_size} invert={invert} soften={soften}"
+            );
+        }
+    }
+
+    #[test]
+    fn qr_decoder_scans_a_busy_frame_in_tiles() {
+        // `quircs` keeps 32 finder-pattern candidates per image.  These decoys
+        // sit above the real code, so a single full-frame pass spends its whole
+        // budget before the scan reaches the account.
+        let (width, height) = (1280u32, 720u32);
+        let mut screen = vec![255u8; (width * height) as usize];
+        for row in 0..4 {
+            for column in 0..6 {
+                draw_fake_finder_pattern(&mut screen, width, 40 + column * 200, 30 + row * 100, 8);
+            }
+        }
+        let qr = screen_qr(160, true);
+        paste_qr(&mut screen, width, 900, 540, &qr, false);
+
+        let mut direct = Vec::new();
+        collect_qr_payloads(width, height, &screen, &mut direct, &mut HashSet::new());
+        assert!(
+            direct.is_empty(),
+            "the decoys must starve the full-frame pass"
+        );
+
+        let payloads = decode_qr_payloads(width, height, &screen).unwrap();
+        assert_eq!(payloads, vec![SCREEN_QR_URI.as_bytes().to_vec()]);
+    }
+
+    #[test]
+    fn qr_decoder_upscales_a_tiny_frame() {
+        // A pasted screenshot only a few hundred pixels wide leaves roughly two
+        // pixels per module, which the decoder cannot sample in one pass.
+        let (width, height, gray) = screen_frame(320, 240, 80, false, false);
+        let mut direct = Vec::new();
+        collect_qr_payloads(width, height, &gray, &mut direct, &mut HashSet::new());
+        assert!(direct.is_empty(), "the code must need the upscale pass");
+
+        let payloads = decode_qr_payloads(width, height, &gray).unwrap();
+        assert_eq!(payloads, vec![SCREEN_QR_URI.as_bytes().to_vec()]);
+    }
+
+    #[test]
+    fn qr_decoder_returns_one_payload_per_code() {
+        // Two copies of the same account must not create two import sessions,
+        // and a code reached by more than one fallback pass must not either.
+        let (width, height) = (960u32, 540u32);
+        let mut screen = vec![255u8; (width * height) as usize];
+        let qr = screen_qr(160, true);
+        paste_qr(&mut screen, width, 170, 90, &qr, false);
+        paste_qr(&mut screen, width, 560, 300, &qr, false);
+
+        let payloads = decode_qr_payloads(width, height, &screen).unwrap();
+        assert_eq!(payloads, vec![SCREEN_QR_URI.as_bytes().to_vec()]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mfa_monitor_rects_reports_every_display() {
+        let rects = mfa_monitor_rects().unwrap();
+        assert!(!rects.is_empty());
+        for rect in &rects {
+            assert!(rect.right > rect.left && rect.bottom > rect.top);
+        }
     }
 
     #[test]
@@ -6422,6 +6941,32 @@ mod tests {
             .unlock_with_recovery_password(RECOVERY_PASSWORD)
             .unwrap();
         assert_eq!(store.browser_code_at(&entry.id, 0).unwrap().digits, 6);
+    }
+
+    #[test]
+    fn normalize_icon_accepts_builtin_logo_tokens() {
+        assert_eq!(normalize_icon("logo:aliyun"), "logo:aliyun");
+        assert_eq!(
+            normalize_icon("  logo:tencent-cloud  "),
+            "logo:tencent-cloud"
+        );
+        assert_eq!(normalize_icon("logo:huawei-cloud"), "logo:huawei-cloud");
+    }
+
+    #[test]
+    fn normalize_icon_rejects_invalid_logo_tokens() {
+        assert_eq!(normalize_icon("logo:"), "🔐");
+        assert_eq!(normalize_icon("logo:Aliyun"), "🔐");
+        assert_eq!(normalize_icon("logo:../etc"), "🔐");
+        assert_eq!(normalize_icon("logo:a_b"), "🔐");
+        assert_eq!(normalize_icon(&format!("logo:{}", "a".repeat(25))), "🔐");
+    }
+
+    #[test]
+    fn normalize_icon_keeps_short_emoji_and_rejects_long_values() {
+        assert_eq!(normalize_icon("🔐"), "🔐");
+        assert_eq!(normalize_icon("🛡️"), "🛡️");
+        assert_eq!(normalize_icon("123456789"), "🔐");
     }
 
     #[cfg(windows)]
