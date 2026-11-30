@@ -91,18 +91,22 @@ export interface ArrowHead {
   left: Point;
   right: Point;
   length: number;
+  shaftHalf: number;
 }
 
 /**
  * Geometry of the filled arrowhead used by the "solid-arrow" line style.
- * The head is a long, narrow triangle: its tip sits exactly on the line end,
+ * The head is a wide, flared triangle: its tip sits exactly on the line end,
  * and the base sits on the line so the shaft can stop where the head starts.
+ * The whole arrow is drawn a little bolder than the raw stroke width so the
+ * tapered shaft and the head stay readable at the default line width.
  */
 export function solidArrowHead(from: Point, to: Point, width: number): ArrowHead {
   const angle = Math.atan2(to.y - from.y, to.x - from.x);
   const distance = Math.hypot(to.x - from.x, to.y - from.y);
-  const length = Math.max(1, Math.min(Math.max(10, width * 5), distance * 0.6));
-  const halfWidth = length * 0.24;
+  const size = Math.max(1, width * 1.6);
+  const length = Math.max(1, Math.min(Math.max(10, size * 4), distance * 0.6));
+  const halfWidth = length * 0.36;
   const baseX = to.x - Math.cos(angle) * length;
   const baseY = to.y - Math.sin(angle) * length;
   const normalX = Math.cos(angle + Math.PI / 2);
@@ -112,6 +116,7 @@ export function solidArrowHead(from: Point, to: Point, width: number): ArrowHead
     left: { x: baseX + normalX * halfWidth, y: baseY + normalY * halfWidth },
     right: { x: baseX - normalX * halfWidth, y: baseY - normalY * halfWidth },
     length,
+    shaftHalf: size / 2,
   };
 }
 
@@ -192,12 +197,15 @@ export function hitTestAnnotation(annotation: Annotation, point: Point, toleranc
     return !pointInRect(point, inner);
   }
   if (annotation.kind === "line") {
-    if (distanceToSegment(point, annotation.from, annotation.to) <= Math.max(tolerance, annotation.stroke.width / 2)) {
+    const solidHead = annotation.line === "solid-arrow"
+      ? solidArrowHead(annotation.from, annotation.to, annotation.stroke.width)
+      : null;
+    if (distanceToSegment(point, annotation.from, annotation.to)
+      <= Math.max(tolerance, solidHead?.shaftHalf ?? annotation.stroke.width / 2)) {
       return true;
     }
-    if (annotation.line !== "solid-arrow") return false;
-    const head = solidArrowHead(annotation.from, annotation.to, annotation.stroke.width);
-    return pointInTriangle(point, head.tip, head.left, head.right);
+    if (!solidHead) return false;
+    return pointInTriangle(point, solidHead.tip, solidHead.left, solidHead.right);
   }
   if (annotation.kind === "number") {
     return Math.hypot(point.x - annotation.center.x, point.y - annotation.center.y) <= annotation.radius + tolerance;

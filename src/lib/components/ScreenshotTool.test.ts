@@ -298,6 +298,16 @@ describe("ScreenshotTool", () => {
       expect(labels).toContain("2");
     });
     expect(rendered.getByRole("button", { name: "撤销" })).not.toBeDisabled();
+
+    await fireEvent.click(rendered.getByRole("button", { name: "重置序号" }));
+    await fireEvent.pointerDown(stage, { button: 0, pointerId: 4, clientX: 360, clientY: 320 });
+    await fireEvent.pointerUp(stage, { pointerId: 4, clientX: 360, clientY: 320 });
+
+    await waitFor(() => {
+      const labels = canvasContexts.flatMap((context) => vi.mocked(context.fillText).mock.calls.map((call) => call[0]));
+      expect(labels.filter((label) => label === "1").length).toBeGreaterThanOrEqual(2);
+    });
+    expect(rendered.getByText("序号已重置，下一个从 1 开始")).toBeInTheDocument();
   });
 
   it("leaves a permanent frame read in a retryable error state and closes the pending session", async () => {

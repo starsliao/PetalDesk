@@ -81,11 +81,28 @@ describe("screenshot geometry", () => {
       radius: 16,
       value,
       color: "#ff3b30",
+      sequence: 0,
     });
     expect(nextAnnotationNumber([])).toBe(1);
     expect(nextAnnotationNumber([number(1), number(2)])).toBe(3);
     expect(nextAnnotationNumber([number(1), number(4), number(2)])).toBe(5);
     expect(nextAnnotationNumber([{ ...number(2), kind: "shape", shape: "rectangle", rect: { x: 0, y: 0, width: 10, height: 10 }, stroke: { color: "#f00", width: 2, lineStyle: "solid" }, fill: null }])).toBe(1);
+  });
+
+  it("starts a new numbering run after a reset without touching older numbers", () => {
+    const number = (value: number, sequence: number): NumberAnnotation => ({
+      id: `number-${sequence}-${value}`,
+      kind: "number",
+      center: { x: 100, y: 100 },
+      radius: 16,
+      value,
+      color: "#ff3b30",
+      sequence,
+    });
+    const annotations = [number(1, 0), number(2, 0), number(1, 1)];
+    expect(nextAnnotationNumber(annotations, 0)).toBe(3);
+    expect(nextAnnotationNumber(annotations, 1)).toBe(2);
+    expect(nextAnnotationNumber(annotations, 2)).toBe(1);
   });
 
   it("bounds, hit-tests, and moves number badges", () => {
@@ -96,6 +113,7 @@ describe("screenshot geometry", () => {
       radius: 16,
       value: 1,
       color: "#ff3b30",
+      sequence: 0,
     };
     expect(annotationBounds(badge)).toEqual({ x: 84, y: 104, width: 32, height: 32 });
     expect(hitTestAnnotation(badge, { x: 112, y: 128 })).toBe(true);
@@ -111,16 +129,18 @@ describe("screenshot geometry", () => {
     expect(DEFAULT_TOOL_SETTINGS.line).toBe("solid-arrow");
   });
 
-  it("builds a pointed solid arrowhead that stays on the line", () => {
+  it("builds a wide solid arrowhead that stays on the line", () => {
     const from = { x: 100, y: 100 };
     const to = { x: 300, y: 100 };
     const head = solidArrowHead(from, to, 4);
     expect(head.tip).toEqual(to);
-    expect(head.length).toBe(20);
-    expect(head.left.x).toBe(280);
-    expect(head.right.x).toBe(280);
-    expect(head.left.y).toBeCloseTo(104.8, 10);
-    expect(head.right.y).toBeCloseTo(95.2, 10);
+    expect(head.length).toBeCloseTo(25.6, 10);
+    expect(head.left.x).toBeCloseTo(274.4, 10);
+    expect(head.right.x).toBeCloseTo(274.4, 10);
+    // The head flares wide: base ≈ 0.72 × length.
+    expect(head.left.y).toBeCloseTo(109.216, 10);
+    expect(head.right.y).toBeCloseTo(90.784, 10);
+    expect(head.shaftHalf).toBeCloseTo(3.2, 10);
   });
 
   it("shrinks the solid arrowhead so it never swallows a short line", () => {
@@ -137,8 +157,8 @@ describe("screenshot geometry", () => {
       to: { x: 500, y: 100 },
       stroke: { color: "#f00", width: 20, lineStyle: "solid" },
     };
-    expect(hitTestAnnotation(arrow, { x: 410, y: 115 })).toBe(true);
-    expect(hitTestAnnotation(arrow, { x: 410, y: 130 })).toBe(false);
-    expect(hitTestAnnotation({ ...arrow, line: "arrow" }, { x: 410, y: 115 })).toBe(false);
+    expect(hitTestAnnotation(arrow, { x: 410, y: 130 })).toBe(true);
+    expect(hitTestAnnotation(arrow, { x: 410, y: 150 })).toBe(false);
+    expect(hitTestAnnotation({ ...arrow, line: "arrow" }, { x: 410, y: 130 })).toBe(false);
   });
 });

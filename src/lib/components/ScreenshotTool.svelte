@@ -164,6 +164,7 @@
   let textDraft = $state<TextDraft | null>(null);
   let selectedId = $state<string | null>(null);
   let activeTool = $state<ScreenshotToolName | null>(null);
+  let numberSequence = 0;
   let interaction = $state<Interaction | null>(null);
   let toolSettings = $state<ToolSettings>({ ...DEFAULT_TOOL_SETTINGS });
   let colorFormat = $state<ColorFormat>("hex");
@@ -900,6 +901,11 @@
     if (applyToSelection) styleSelected();
   }
 
+  function resetNumbering(): void {
+    numberSequence += 1;
+    showToast("序号已重置，下一个从 1 开始");
+  }
+
   function activateTool(tool: ScreenshotToolName): void {
     longModeMenuOpen = false;
     activeTool = tool;
@@ -925,7 +931,8 @@
     if (tool === "number") {
       return {
         id: id(), kind: "number", center: point, radius: Math.max(8, toolSettings.numberSize) / 2,
-        value: nextAnnotationNumber(source), color: toolSettings.strokeColor,
+        value: nextAnnotationNumber(source, numberSequence), color: toolSettings.strokeColor,
+        sequence: numberSequence,
       } satisfies NumberAnnotation;
     }
     if (tool === "pencil" || tool === "marker") {
@@ -2135,6 +2142,9 @@
             <label class="range"><span>线宽</span><input type="range" min="1" max="20" value={toolSettings.strokeWidth} oninput={(event) => updateSettings({ strokeWidth: Number(event.currentTarget.value) }, false)} onchange={styleSelected} /></label>
           {:else if activeTool === "number"}
             <label class="range"><span>大小</span><input type="range" min="14" max="80" value={toolSettings.numberSize} oninput={(event) => updateSettings({ numberSize: Number(event.currentTarget.value) }, false)} onchange={styleSelected} /></label>
+            <div class="segmented" aria-label="序号计数">
+              <button type="button" title="下一次点击从 1 开始重新编号" onclick={resetNumbering}>重置序号</button>
+            </div>
           {:else if activeTool === "pencil"}
             <label class="range"><span>粗细</span><input type="range" min="1" max="30" value={toolSettings.pencilWidth} oninput={(event) => updateSettings({ pencilWidth: Number(event.currentTarget.value) }, false)} onchange={styleSelected} /></label>
           {:else if activeTool === "marker"}
@@ -2282,6 +2292,9 @@
           <label><span>线宽</span><input type="range" min="1" max="20" value={toolSettings.strokeWidth} oninput={(event) => updateSettings({ strokeWidth: Number(event.currentTarget.value) }, false)} /></label>
         {:else if longActiveTool === "number"}
           <label><span>大小</span><input type="range" min="14" max="80" value={toolSettings.numberSize} oninput={(event) => updateSettings({ numberSize: Number(event.currentTarget.value) }, false)} /></label>
+          <div class="segmented" aria-label="长截图序号计数">
+            <button type="button" title="下一次点击从 1 开始重新编号" onclick={resetNumbering}>重置序号</button>
+          </div>
         {:else if longActiveTool === "pencil"}
           <label><span>粗细</span><input type="range" min="1" max="30" value={toolSettings.pencilWidth} oninput={(event) => updateSettings({ pencilWidth: Number(event.currentTarget.value) }, false)} /></label>
         {:else if longActiveTool === "marker"}

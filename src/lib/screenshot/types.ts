@@ -73,6 +73,8 @@ export interface NumberAnnotation extends AnnotationBase {
   radius: number;
   value: number;
   color: string;
+  /** Identifies the numbering run; "重置序号" starts a new run at 1. */
+  sequence: number;
 }
 
 export interface PathAnnotation extends AnnotationBase {
@@ -174,12 +176,16 @@ export const DEFAULT_TOOL_SETTINGS: ToolSettings = {
 };
 
 /**
- * Number labels auto-increment: the next click always gets one more than the
- * highest number currently on the canvas, so undoing the last number reuses it.
+ * Number labels auto-increment inside the current numbering run: the next click
+ * always gets one more than the highest number of that run already on the
+ * canvas, so undoing the last number reuses it. Resetting the run starts at 1
+ * again without touching numbers that were placed before the reset.
  */
-export function nextAnnotationNumber(annotations: readonly Annotation[]): number {
+export function nextAnnotationNumber(annotations: readonly Annotation[], sequence = 0): number {
   return annotations.reduce(
-    (highest, annotation) => annotation.kind === "number" ? Math.max(highest, annotation.value) : highest,
+    (highest, annotation) => annotation.kind === "number" && annotation.sequence === sequence
+      ? Math.max(highest, annotation.value)
+      : highest,
     0,
   ) + 1;
 }

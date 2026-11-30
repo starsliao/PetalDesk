@@ -98,7 +98,7 @@ function drawSolidArrow(ctx: DrawingContext, from: Point, to: Point, width: numb
   const normalY = Math.sin(angle + Math.PI / 2);
   const baseX = (head.left.x + head.right.x) / 2;
   const baseY = (head.left.y + head.right.y) / 2;
-  const shaftHalf = width / 2;
+  const shaftHalf = head.shaftHalf;
   ctx.beginPath();
   // Tail point: the shaft is a hairline at the start and grows towards the head.
   ctx.moveTo(from.x, from.y);
