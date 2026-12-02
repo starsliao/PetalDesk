@@ -20,6 +20,8 @@ pub enum ToolName {
     Screenshot,
     Network,
     NetCheck,
+    #[serde(rename = "ai-sessions")]
+    AiSessions,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -262,3 +264,4 @@ pub struct JournalEntry {
     pub meta: NoteMeta,
     pub created_at: String,
 }
+

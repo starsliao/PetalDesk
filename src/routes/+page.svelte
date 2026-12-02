@@ -38,6 +38,7 @@
   type PasswordManagerToolComponent = Component<Record<string, never>>;
   type NetworkToolComponent = typeof import("$lib/components/NetworkTool.svelte").default;
   type NetCheckToolComponent = typeof import("$lib/components/NetCheckTool.svelte").default;
+  type AiSessionsToolComponent = typeof import("$lib/components/AiSessionsTool.svelte").default;
   type ScreenshotToolComponent = typeof import("$lib/components/ScreenshotTool.svelte").default;
   type PinnedScreenshotComponent = typeof import("$lib/components/PinnedScreenshot.svelte").default;
 
@@ -113,6 +114,7 @@
   let PasswordManagerTool = $state<PasswordManagerToolComponent | null>(null);
   let NetworkTool = $state<NetworkToolComponent | null>(null);
   let NetCheckTool = $state<NetCheckToolComponent | null>(null);
+  let AiSessionsTool = $state<AiSessionsToolComponent | null>(null);
   let ScreenshotTool = $state<ScreenshotToolComponent | null>(null);
   let PinnedScreenshot = $state<PinnedScreenshotComponent | null>(null);
   let fatalError = $state("");
@@ -977,6 +979,10 @@
         void import("$lib/components/NetCheckTool.svelte").then((module) => {
           if (!disposed) NetCheckTool = module.default;
         });
+      } else if (toolName === "ai-sessions") {
+        void import("$lib/components/AiSessionsTool.svelte").then((module) => {
+          if (!disposed) AiSessionsTool = module.default;
+        });
       }
       return () => {
         disposed = true;
@@ -1037,6 +1043,8 @@
                 ? "网络体检 - 飞花 - PetalDesk"
               : toolName === "netcheck"
                 ? "网络检测 - 飞花 - PetalDesk"
+              : toolName === "ai-sessions"
+                ? "AI会话 - 飞花 - PetalDesk"
               : toolName === "screenshot"
                 ? longCaptureControlId
                   ? "长截图控制 - 飞花 - PetalDesk"
@@ -1139,6 +1147,16 @@
   <main class="netcheck-tool-window">
     {#if NetCheckTool}
       <NetCheckTool />
+    {:else}
+      <div class="tool-loading" aria-busy="true">
+        <LoaderCircle class="spinner" size={20} aria-hidden="true" />
+      </div>
+    {/if}
+  </main>
+{:else if toolName === "ai-sessions"}
+  <main class="ai-sessions-tool-window">
+    {#if AiSessionsTool}
+      <AiSessionsTool />
     {:else}
       <div class="tool-loading" aria-busy="true">
         <LoaderCircle class="spinner" size={20} aria-hidden="true" />
@@ -1511,3 +1529,7 @@
     to { transform: rotate(360deg); }
   }
 </style>
+
+
+
+

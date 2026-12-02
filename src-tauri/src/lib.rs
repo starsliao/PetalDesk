@@ -19,6 +19,8 @@ mod phase_match;
 mod recovery;
 mod reminders;
 mod screenshot;
+pub mod session_manager;
+mod session_commands;
 mod storage;
 mod timer;
 mod updater;
@@ -53,6 +55,7 @@ const OPEN_PASSWORD_MENU_ID: &str = "open-tool:passwords";
 const OPEN_SCREENSHOT_MENU_ID: &str = "open-tool:screenshot";
 const OPEN_NETWORK_MENU_ID: &str = "open-tool:network";
 const OPEN_NETCHECK_MENU_ID: &str = "open-tool:netcheck";
+const OPEN_AI_SESSIONS_MENU_ID: &str = "open-tool:ai-sessions";
 const ABOUT_MENU_ID: &str = "about";
 const MAX_TRAY_NOTE_TITLE_CHARS: usize = 80;
 const ACTIVATION_FALLBACK_DELAY: Duration = Duration::from_secs(2);
@@ -138,6 +141,7 @@ fn tool_from_tray_menu_id(menu_id: &str) -> Option<models::ToolName> {
         OPEN_SCREENSHOT_MENU_ID => Some(models::ToolName::Screenshot),
         OPEN_NETWORK_MENU_ID => Some(models::ToolName::Network),
         OPEN_NETCHECK_MENU_ID => Some(models::ToolName::NetCheck),
+        OPEN_AI_SESSIONS_MENU_ID => Some(models::ToolName::AiSessions),
         _ => None,
     }
 }
@@ -316,6 +320,9 @@ fn spawn_open_tool(app: &tauri::AppHandle, tool: models::ToolName) {
             models::ToolName::NetCheck => {
                 commands::open_netcheck_window_inner(&app, &app.state()).map(|_| ())
             }
+            models::ToolName::AiSessions => {
+                commands::open_ai_sessions_window_inner(&app, &app.state()).map(|_| ())
+            }
         };
         if let Err(error) = result {
             if error.code == commands::SENSITIVE_TOOL_REMOTE_SESSION_CODE {
@@ -432,6 +439,8 @@ fn build_tray_menu(
     )?;
     let network = MenuItem::with_id(app, OPEN_NETWORK_MENU_ID, "网络体检", true, None::<&str>)?;
     let netcheck = MenuItem::with_id(app, OPEN_NETCHECK_MENU_ID, "网络检测", true, None::<&str>)?;
+    let ai_sessions =
+        MenuItem::with_id(app, OPEN_AI_SESSIONS_MENU_ID, "AI会话", true, None::<&str>)?;
     tools.append(&timer)?;
     tools.append(&reminder)?;
     tools.append(&gantt)?;
@@ -440,6 +449,7 @@ fn build_tray_menu(
     tools.append(&screenshot)?;
     tools.append(&network)?;
     tools.append(&netcheck)?;
+    tools.append(&ai_sessions)?;
     let about = MenuItem::with_id(app, ABOUT_MENU_ID, "关于", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     Ok(Menu::with_items(
@@ -870,6 +880,23 @@ pub fn run() {
             commands::search_notes,
             commands::open_note_window,
             commands::open_tool_window,
+            session_commands::list_sessions,
+            session_commands::sync_session_index,
+            session_commands::cancel_session_content_search,
+            session_commands::search_session_content,
+            session_commands::clear_session_index,
+            session_commands::get_session_messages,
+            session_commands::stream_session_messages,
+            session_commands::get_session_block_content,
+            session_commands::get_session_image,
+            session_commands::reveal_session_path,
+            session_commands::launch_session_terminal,
+            session_commands::delete_session,
+            session_commands::delete_sessions,
+            session_commands::export_session_markdown,
+            session_commands::get_pi_session_discovery,
+            session_commands::get_session_usage,
+            session_commands::copy_text_to_clipboard,
             network::collect_network_report,
             netcheck::run_network_check,
             commands::close_note_window,
@@ -1242,3 +1269,7 @@ mod tests {
         assert_eq!(tray_action_for_modifiers(settings, true, true, false), None);
     }
 }
+
+
+
+

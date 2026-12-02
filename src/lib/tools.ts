@@ -7,6 +7,7 @@ export const TOOL_MENU_ITEMS = [
   { name: "screenshot", label: "截图" },
   { name: "network", label: "网络体检" },
   { name: "netcheck", label: "网络检测" },
+  { name: "ai-sessions", label: "AI会话" },
 ] as const;
 
 export type ToolName = (typeof TOOL_MENU_ITEMS)[number]["name"];
@@ -21,3 +22,4 @@ export function toolMenuItemLabel(item: ToolMenuItem, screenshotShortcut: string
 export function parseToolName(value: string | null): ToolName | null {
   return TOOL_NAMES.includes(value as ToolName) ? (value as ToolName) : null;
 }
+

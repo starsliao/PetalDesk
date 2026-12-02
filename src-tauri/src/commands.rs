@@ -13,6 +13,7 @@ pub(crate) const MFA_WINDOW_LABEL: &str = "mfa";
 pub(crate) const PASSWORD_WINDOW_LABEL: &str = "passwords";
 pub(crate) const NETWORK_WINDOW_LABEL: &str = "network";
 pub(crate) const NETCHECK_WINDOW_LABEL: &str = "netcheck";
+pub(crate) const AI_SESSIONS_WINDOW_LABEL: &str = "ai-sessions";
 pub(crate) const SENSITIVE_TOOL_REMOTE_SESSION_CODE: &str =
     "remote_desktop_sensitive_window_unavailable";
 const SENSITIVE_TOOL_REMOTE_SESSION_MESSAGE: &str =
@@ -34,6 +35,7 @@ static MFA_WINDOW_CREATION_LOCK: Mutex<()> = Mutex::new(());
 static PASSWORD_WINDOW_CREATION_LOCK: Mutex<()> = Mutex::new(());
 static NETWORK_WINDOW_CREATION_LOCK: Mutex<()> = Mutex::new(());
 static NETCHECK_WINDOW_CREATION_LOCK: Mutex<()> = Mutex::new(());
+static AI_SESSIONS_WINDOW_CREATION_LOCK: Mutex<()> = Mutex::new(());
 
 const SLOW_BACKGROUND_OPERATION: Duration = Duration::from_secs(2);
 
@@ -454,6 +456,7 @@ pub async fn open_tool_window(app: AppHandle, tool: ToolName) -> AppResult<Strin
             .map(|_| crate::screenshot::CAPTURE_WINDOW_LABEL.to_string()),
         ToolName::Network => open_network_window_inner(&app, &app.state()),
         ToolName::NetCheck => open_netcheck_window_inner(&app, &app.state()),
+        ToolName::AiSessions => open_ai_sessions_window_inner(&app, &app.state()),
     })
     .await
 }
@@ -754,6 +757,37 @@ pub fn open_netcheck_window_inner(app: &AppHandle, store: &WorkspaceStore) -> Ap
     Ok(NETCHECK_WINDOW_LABEL.to_string())
 }
 
+pub fn open_ai_sessions_window_inner(
+    app: &AppHandle,
+    _store: &WorkspaceStore,
+) -> AppResult<String> {
+    let _creation_guard = lock_window_creation(&AI_SESSIONS_WINDOW_CREATION_LOCK);
+    if let Some(window) = app.get_webview_window(AI_SESSIONS_WINDOW_LABEL) {
+        window
+            .show()
+            .map_err(|error| AppError::new("window_error", format!("显示 AI 会话失败: {error}")))?;
+        let _ = window.unminimize();
+        let _ = window.maximize();
+        let _ = window.set_focus();
+        return Ok(AI_SESSIONS_WINDOW_LABEL.to_string());
+    }
+
+    let url = WebviewUrl::App("?tool=ai-sessions".into());
+    let builder = WebviewWindowBuilder::new(app, AI_SESSIONS_WINDOW_LABEL, url)
+        .title("AI会话 - 飞花 - PetalDesk")
+        .decorations(false)
+        .resizable(true)
+        .inner_size(1280.0, 860.0)
+        .min_inner_size(860.0, 600.0)
+        .skip_taskbar(false);
+    let window = builder
+        .build()
+        .map_err(|error| AppError::new("window_error", format!("创建 AI 会话窗口失败: {error}")))?;
+    // 用户要求点开就是最大化窗口；不恢复上次几何，始终铺满当前显示器。
+    let _ = window.maximize();
+    let _ = window.set_focus();
+    Ok(AI_SESSIONS_WINDOW_LABEL.to_string())
+}
 pub fn open_mfa_window_inner(app: &AppHandle, store: &WorkspaceStore) -> AppResult<String> {
     let _creation_guard = lock_window_creation(&MFA_WINDOW_CREATION_LOCK);
     ensure_sensitive_tool_local(app, MFA_WINDOW_LABEL)?;
@@ -1105,3 +1139,5 @@ pub async fn save_window_state(app: AppHandle, label: String, state: WindowState
     })
     .await
 }
+
+
