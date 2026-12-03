@@ -49,6 +49,7 @@ regex = "1.10"
 toml_edit = "0.22"
 zstd = "0.13"
 log = "0.4"
+tempfile = "3"
 serde_yaml = "0.9"
 fs2 = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
@@ -112,8 +113,6 @@ keyring = { version = "4.1.6", default-features = false, features = ["v1"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGWindow"] }
 xcap = "0.9.8"
 
-[dev-dependencies]
-tempfile = "3"
 
 [profile.release]
 # This app is I/O bound, not compute bound, so trade a little raw speed for a
@@ -142,6 +141,7 @@ opt-level = 3
 [patch.crates-io]
 tao = { path = "vendor/tao" }
 tray-icon = { path = "vendor/tray-icon" }
+
 
 
 
