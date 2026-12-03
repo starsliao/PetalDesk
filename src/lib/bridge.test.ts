@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_TRAY_SHORTCUT_SETTINGS,
   defaultEditorModeStorageKey,
+  isPersistableWindowState,
   noteColorForSeed,
   notesApi,
   protectSensitiveWindowsStorageKey,
@@ -312,5 +313,25 @@ describe("browser note styles", () => {
       "petaldesk-tool-screenshot",
       expect.stringMatching(/^popup,width=\d+,height=\d+$/),
     );
+  });
+});
+
+describe("window state persistence", () => {
+  it("accepts a normal visible window geometry", () => {
+    expect(
+      isPersistableWindowState({ x: 12, y: 34, width: 800, height: 600, maximized: false }),
+    ).toBe(true);
+  });
+
+  it("rejects minimized sentinel, zero size and non-finite geometry", () => {
+    expect(
+      isPersistableWindowState({ x: -32000, y: -32000, width: 800, height: 600, maximized: false }),
+    ).toBe(false);
+    expect(
+      isPersistableWindowState({ x: 0, y: 0, width: 0, height: 0, maximized: false }),
+    ).toBe(false);
+    expect(
+      isPersistableWindowState({ x: Number.NaN, y: 0, width: 800, height: 600, maximized: false }),
+    ).toBe(false);
   });
 });

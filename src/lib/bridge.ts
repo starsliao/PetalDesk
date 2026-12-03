@@ -473,6 +473,31 @@ async function command<T>(name: string, args?: Record<string, unknown>): Promise
   }
 }
 
+export interface PersistableWindowState {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  maximized: boolean;
+}
+
+/**
+ * 判断窗口几何是否值得持久化。Windows 最小化窗口会返回 -32000 或 0×0，
+ * 这类值不能覆盖上次的有效位置；非有限值同样视为无效。
+ */
+export function isPersistableWindowState(state: PersistableWindowState): boolean {
+  return (
+    Number.isFinite(state.x) &&
+    Number.isFinite(state.y) &&
+    Number.isFinite(state.width) &&
+    Number.isFinite(state.height) &&
+    state.width > 0 &&
+    state.height > 0 &&
+    state.x > -30000 &&
+    state.y > -30000
+  );
+}
+
 export const notesApi = {
   isDesktop: isTauriRuntime,
 
@@ -830,23 +855,30 @@ export const notesApi = {
 
   async saveWindowState(): Promise<void> {
     if (!isTauriRuntime()) return;
-    const { getCurrentWindow } = await import("@tauri-apps/api/window");
-    const windowHandle = getCurrentWindow();
-    const [position, size, scaleFactor, maximized] = await Promise.all([
-      windowHandle.outerPosition(),
-      windowHandle.innerSize(),
-      windowHandle.scaleFactor(),
-      windowHandle.isMaximized(),
-    ]);
-    await command("save_window_state", {
-      label: windowHandle.label,
-      state: {
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const windowHandle = getCurrentWindow();
+      const [position, size, scaleFactor, maximized, minimized] = await Promise.all([
+        windowHandle.outerPosition(),
+        windowHandle.innerSize(),
+        windowHandle.scaleFactor(),
+        windowHandle.isMaximized(),
+        windowHandle.isMinimized(),
+      ]);
+      const state = {
         x: position.x / scaleFactor,
         y: position.y / scaleFactor,
         width: size.width / scaleFactor,
         height: size.height / scaleFactor,
         maximized,
-      },
-    });
+      };
+      // 最小化 / 隐藏窗口在 Windows 上会返回 -32000 或 0×0，
+      // 这种几何不能覆盖上次有效状态，也不应阻塞更新或关闭流程。
+      if (minimized || !isPersistableWindowState(state)) return;
+      await command("save_window_state", { label: windowHandle.label, state });
+    } catch {
+      // 窗口位置只是体验数据；保存失败不应阻塞更新、关闭或便签保存流程。
+    }
   },
 };
+

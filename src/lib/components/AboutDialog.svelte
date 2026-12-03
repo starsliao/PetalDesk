@@ -376,8 +376,8 @@
 
   .about-dialog {
     position: relative;
-    width: min(100%, 570px);
-    max-height: min(720px, calc(100vh - 36px));
+    width: min(100%, 720px);
+    max-height: min(900px, calc(100vh - 36px));
     overflow: auto;
     color: var(--app-fg);
     background: var(--app-surface);
@@ -630,7 +630,7 @@
   .release-notes {
     margin-top: 11px;
     color: var(--app-fg);
-    font-size: 12px;
+    font-size: 12.5px;
     background: #fff;
     border: 1px solid var(--app-border);
     border-radius: 6px;
@@ -643,11 +643,12 @@
   }
 
   .release-notes-body {
-    max-height: 150px;
-    padding: 10px 12px;
+    max-height: min(340px, 40vh);
+    padding: 12px 14px;
     overflow: auto;
     overflow-wrap: anywhere;
-    line-height: 1.55;
+    font-size: 12.5px;
+    line-height: 1.6;
     border-top: 1px solid var(--app-border);
   }
 
@@ -834,3 +835,4 @@
     }
   }
 </style>
+

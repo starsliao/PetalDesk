@@ -1,6 +1,6 @@
 [package]
 name = "petaldesk"
-version = "0.8.12"
+version = "0.8.13"
 description = "飞花 - PetalDesk local Markdown notes and desktop tools"
 authors = ["飞花 - PetalDesk contributors"]
 edition = "2021"
@@ -141,6 +141,7 @@ opt-level = 3
 [patch.crates-io]
 tao = { path = "vendor/tao" }
 tray-icon = { path = "vendor/tray-icon" }
+
 
 
 

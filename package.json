@@ -1,6 +1,6 @@
 {
   "name": "petaldesk",
-  "version": "0.8.12",
+  "version": "0.8.13",
   "description": "飞花 - PetalDesk: local Markdown notes and desktop tools",
   "type": "module",
   "scripts": {
@@ -70,5 +70,6 @@
     "vitest": "^4.1.10"
   }
 }
+
 
 
